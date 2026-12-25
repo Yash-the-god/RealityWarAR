@@ -22,7 +22,8 @@ data class Vec3(val x: Float, val y: Float, val z: Float) {
 enum class GameMode(val label: String) {
     SOLO_WAVES("SOLO WAVE CAMPAIGN"),
     SQUAD_FFA("SQUAD FREE-FOR-ALL"),
-    SQUAD_TEAM_3V3("TEAM BATTLE 3v3")
+    SQUAD_TEAM_3V3("TEAM BATTLE 3v3"),
+    PRACTICE_RANGE("PRACTICE CALIBRATION RANGE")
 }
 
 enum class TeamSide { NONE, BLUE, RED }
@@ -32,7 +33,8 @@ enum class EnemyArchetype {
     STRIKER,
     PHANTOM_DODGER,
     BOSS_DREADNOUGHT,
-    SQUAD_AVATAR
+    SQUAD_AVATAR,
+    PRACTICE_TARGET
 }
 
 data class MatchConfig(
@@ -120,6 +122,7 @@ data class CombatHudState(
     val matchTimeSec: Int,
     val shotsFired: Int,
     val shotsHit: Int,
+    val hitStreak: Int,
     val ammo: Int,
     val maxAmmo: Int,
     val isReloading: Boolean,
@@ -162,6 +165,8 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
         private set
     var kills = 0
         private set
+    var bossKills = 0
+        private set
     var deaths = 0
         private set
     var blueScore = 0
@@ -171,6 +176,8 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
     var shotsFired = 0
         private set
     var shotsHit = 0
+        private set
+    var hitStreak = 0
         private set
 
     var ammo = weapon.magSize
@@ -207,7 +214,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
     var evoLevel = 1
         private set
 
-    var onPlayerDamaged: (() -> Unit)? = null
+    var onPlayerDamaged: ((Float) -> Unit)? = null
     var onEvoUpgrade: ((Int) -> Unit)? = null
 
     fun equipWeapon(spec: WeaponSpec) {
@@ -228,11 +235,13 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
         score = 0
         wave = 1
         kills = 0
+        bossKills = 0
         deaths = 0
         blueScore = 0
         redScore = 0
         shotsFired = 0
         shotsHit = 0
+        hitStreak = 0
         ammo = weapon.magSize
         isReloading = false
         reloadTimer = 0f
@@ -250,7 +259,51 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
             GameMode.SOLO_WAVES -> spawnSoloWave(playerPos, playerForward)
             GameMode.SQUAD_FFA -> spawnSquadArena(playerPos, playerForward, isTeamMode = false)
             GameMode.SQUAD_TEAM_3V3 -> spawnSquadArena(playerPos, playerForward, isTeamMode = true)
+            GameMode.PRACTICE_RANGE -> spawnPracticeTargets(playerPos, playerForward)
         }
+    }
+
+    private fun spawnPracticeTargets(playerPos: Vec3, playerForward: Vec3) {
+        units.clear()
+        val baseYaw = atan2(playerForward.x.toDouble(), -playerForward.z.toDouble()).toFloat()
+        val configs = listOf(
+            Triple(-0.55f, 2.4f, 0.0f),   // Static Close-Left
+            Triple(0.0f, 3.0f, 0.0f),     // Static Center Bullseye
+            Triple(0.55f, 2.4f, 0.0f),    // Static Close-Right
+            Triple(-0.35f, 4.2f, 1.35f),  // Moving Mid-Range Target
+            Triple(0.35f, 5.2f, 1.85f)    // Fast Long-Range Strafe Target
+        )
+        for ((idx, cfg) in configs.withIndex()) {
+            val (yawOff, dist, speed) = cfg
+            val yaw = baseYaw + yawOff
+            val anchor = Vec3(
+                playerPos.x + sin(yaw) * dist,
+                playerPos.y + (if (idx % 2 == 0) 0.15f else -0.05f),
+                playerPos.z - cos(yaw) * dist
+            )
+            val isMoving = speed > 0f
+            units.add(
+                CombatUnit(
+                    id = nextUnitId++,
+                    callsign = if (isMoving) "MOVING-${idx + 1}" else "STATIC-${idx + 1}",
+                    archetype = EnemyArchetype.PRACTICE_TARGET,
+                    team = TeamSide.RED,
+                    isAlly = false,
+                    anchorPos = anchor,
+                    pos = anchor,
+                    orbitRadius = if (isMoving) 0.75f else 0.0f,
+                    orbitSpeed = speed,
+                    phase = idx * 1.1f,
+                    hp = 100,
+                    maxHp = 100,
+                    radius = if (dist > 4f) 0.30f else 0.26f,
+                    attackDamage = 0,
+                    baseFireCooldown = 999f,
+                    fireTimer = 999f
+                )
+            )
+        }
+        showBanner("PRACTICE RANGE - STATIC & MOVING TARGETS READY", 2.8f)
     }
 
     private fun spawnSoloWave(playerPos: Vec3, playerForward: Vec3) {
@@ -400,11 +453,11 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
     fun startReload(): Boolean {
         if (isReloading || ammo >= weapon.magSize || isGameOver || playerRespawnTimer > 0f) return false
         isReloading = true
-        reloadTimer = weapon.reloadSeconds
+        reloadTimer = if (config.mode == GameMode.PRACTICE_RANGE) weapon.reloadSeconds * 0.5f else weapon.reloadSeconds
         return true
     }
 
-    fun update(dt: Float, playerPos: Vec3, playerForward: Vec3) {
+    fun update(dt: Float, playerPos: Vec3, playerForward: Vec3, playerRight: Vec3) {
         if (!initialized) {
             resetMatch(playerPos, playerForward)
             return
@@ -424,7 +477,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
 
         if (isGameOver) return
 
-        if (config.mode != GameMode.SOLO_WAVES) {
+        if (config.mode == GameMode.SQUAD_FFA || config.mode == GameMode.SQUAD_TEAM_3V3) {
             matchTimeRemaining = (matchTimeRemaining - dt).coerceAtLeast(0f)
             if (matchTimeRemaining <= 0f) {
                 isGameOver = true
@@ -479,9 +532,11 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                     u.respawnTimer -= dt
                     if (u.respawnTimer <= 0f) {
                         u.hp = u.maxHp
-                        val ang = Random.nextFloat() * 2f * PI.toFloat()
-                        val dist = Random.nextFloat() * 2f + 2.8f
-                        u.anchorPos = Vec3(playerPos.x + sin(ang) * dist, playerPos.y - 0.1f, playerPos.z - cos(ang) * dist)
+                        if (config.mode != GameMode.PRACTICE_RANGE) {
+                            val ang = Random.nextFloat() * 2f * PI.toFloat()
+                            val dist = Random.nextFloat() * 2f + 2.8f
+                            u.anchorPos = Vec3(playerPos.x + sin(ang) * dist, playerPos.y - 0.1f, playerPos.z - cos(ang) * dist)
+                        }
                         u.pos = u.anchorPos
                     }
                 }
@@ -492,10 +547,10 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
             if (u.dodgeCooldown > 0f) u.dodgeCooldown = (u.dodgeCooldown - dt).coerceAtLeast(0f)
             if (u.hitFlash > 0f) u.hitFlash = (u.hitFlash - dt * 4.5f).coerceAtLeast(0f)
 
-            val bobY = if (u.archetype == EnemyArchetype.SQUAD_AVATAR) {
-                sin(u.phase * 2.2f) * 0.04f
-            } else {
-                sin(u.phase * 1.8f) * 0.22f
+            val bobY = when (u.archetype) {
+                EnemyArchetype.SQUAD_AVATAR -> sin(u.phase * 2.2f) * 0.04f
+                EnemyArchetype.PRACTICE_TARGET -> if (u.orbitRadius > 0f) sin(u.phase * 1.4f) * 0.16f else 0f
+                else -> sin(u.phase * 1.8f) * 0.22f
             }
 
             u.pos = Vec3(
@@ -504,10 +559,12 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                 u.anchorPos.z + sin(u.phase) * u.orbitRadius
             )
 
-            u.fireTimer -= dt
-            if (u.fireTimer <= 0f) {
-                u.fireTimer = u.baseFireCooldown * (0.75f + Random.nextFloat() * 0.55f)
-                handleUnitAttack(u, playerPos)
+            if (config.mode != GameMode.PRACTICE_RANGE) {
+                u.fireTimer -= dt
+                if (u.fireTimer <= 0f) {
+                    u.fireTimer = u.baseFireCooldown * (0.75f + Random.nextFloat() * 0.55f)
+                    handleUnitAttack(u, playerPos, playerRight)
+                }
             }
         }
 
@@ -534,7 +591,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
         }
     }
 
-    private fun handleUnitAttack(attacker: CombatUnit, playerPos: Vec3) {
+    private fun handleUnitAttack(attacker: CombatUnit, playerPos: Vec3, playerRight: Vec3) {
         if (attacker.isAlly) {
             val enemy = units.firstOrNull { it.isAlive && !it.isAlly } ?: return
             lasers.add(LaserBeam(attacker.pos, enemy.pos, 0.16f, 0.16f, 0.15f, 0.7f, 1.0f, 7f))
@@ -544,7 +601,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
             return
         }
 
-        if (config.mode != GameMode.SOLO_WAVES && Random.nextFloat() < 0.42f) {
+        if ((config.mode == GameMode.SQUAD_FFA || config.mode == GameMode.SQUAD_TEAM_3V3) && Random.nextFloat() < 0.42f) {
             val otherTarget = units.firstOrNull {
                 it.isAlive && it.id != attacker.id && (config.mode == GameMode.SQUAD_FFA || it.team != attacker.team)
             }
@@ -561,6 +618,9 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
 
         val targetPt = playerPos + Vec3(0f, -0.14f, 0f)
         val dir = (targetPt - attacker.pos).normalized()
+        val toAttacker = (attacker.pos - playerPos).normalized()
+        val stereoPan = toAttacker.dot(playerRight).coerceIn(-1f, 1f)
+
         val rCol = 1.0f
         val gCol = if (attacker.archetype == EnemyArchetype.BOSS_DREADNOUGHT) 0.55f else 0.15f
         val bCol = if (attacker.archetype == EnemyArchetype.BOSS_DREADNOUGHT) 0.05f else 0.28f
@@ -570,7 +630,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
 
         playerHp = (playerHp - attacker.attackDamage).coerceAtLeast(0)
         damageFlash = 1.0f
-        onPlayerDamaged?.invoke()
+        onPlayerDamaged?.invoke(stereoPan)
 
         if (playerHp <= 0) {
             deaths++
@@ -623,6 +683,11 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
         recoilAmount = (recoilAmount + weapon.recoilKick * 8f).coerceAtMost(1.0f)
         muzzleFlashTimer = 0.065f
 
+        val skin = SkinRepository.getActive()
+        val lr = if (skin.overrideEnergyColor) skin.r else weapon.primaryR
+        val lg = if (skin.overrideEnergyColor) skin.g else weapon.primaryG
+        val lb = if (skin.overrideEnergyColor) skin.b else weapon.primaryB
+
         val evoMultiplier = 1.0f + (evoLevel - 1) * 0.12f
         val beamWidth = when {
             weapon.id == "chronos_rail" -> 15f
@@ -641,22 +706,12 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
             val hit = findClosestEnemyHit(rayOrigin, pelletDir, weapon.maxRangeMeters)
             if (hit == null) {
                 val missEnd = rayOrigin + pelletDir * weapon.maxRangeMeters.coerceAtMost(35f)
-                lasers.add(
-                    LaserBeam(
-                        muzzlePos, missEnd, 0.13f, 0.13f,
-                        weapon.primaryR, weapon.primaryG, weapon.primaryB, beamWidth
-                    )
-                )
+                lasers.add(LaserBeam(muzzlePos, missEnd, 0.13f, 0.13f, lr, lg, lb, beamWidth))
             } else {
                 hitAny = true
                 val (unit, dist) = hit
                 val hitPoint = rayOrigin + pelletDir * dist
-                lasers.add(
-                    LaserBeam(
-                        muzzlePos, hitPoint, 0.15f, 0.15f,
-                        weapon.primaryR, weapon.primaryG, weapon.primaryB, beamWidth
-                    )
-                )
+                lasers.add(LaserBeam(muzzlePos, hitPoint, 0.15f, 0.15f, lr, lg, lb, beamWidth))
 
                 val dmg = (weapon.damagePerPellet * evoMultiplier).toInt()
                 unit.hp -= dmg
@@ -664,44 +719,43 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
 
                 if (unit.hp <= 0) {
                     kills++
+                    if (unit.archetype == EnemyArchetype.BOSS_DREADNOUGHT) bossKills++
                     val pts = when (unit.archetype) {
                         EnemyArchetype.BOSS_DREADNOUGHT -> 500
                         EnemyArchetype.PHANTOM_DODGER -> 180
                         EnemyArchetype.SQUAD_AVATAR -> 200
+                        EnemyArchetype.PRACTICE_TARGET -> 100
                         else -> 120
                     }
                     score += pts
-                    if (config.mode == GameMode.SOLO_WAVES) {
-                        units.remove(unit)
-                    } else {
-                        unit.respawnTimer = 3.0f
-                        if (config.mode == GameMode.SQUAD_TEAM_3V3) {
-                            if (config.playerTeam == TeamSide.BLUE) blueScore++ else redScore++
+                    when (config.mode) {
+                        GameMode.SOLO_WAVES -> units.remove(unit)
+                        GameMode.PRACTICE_RANGE -> unit.respawnTimer = 1.1f
+                        else -> {
+                            unit.respawnTimer = 3.0f
+                            if (config.mode == GameMode.SQUAD_TEAM_3V3) {
+                                if (config.playerTeam == TeamSide.BLUE) blueScore++ else redScore++
+                            }
                         }
                     }
-                    explosions.add(
-                        ExplosionEffect(
-                            unit.pos, 0.50f, 0.50f, true,
-                            weapon.primaryR, weapon.primaryG, weapon.primaryB
-                        )
-                    )
-                    postKillFeed("${config.playerName} ELIMINATED ${unit.callsign} (+$pts)")
+                    explosions.add(ExplosionEffect(unit.pos, 0.50f, 0.50f, true, lr, lg, lb))
+                    postKillFeed("${config.playerName} DESTROYED ${unit.callsign} (+$pts)")
                     checkEvoUpgrade()
                     bestOutcome = FireOutcome.KILL
                 } else {
                     score += 15
-                    explosions.add(
-                        ExplosionEffect(
-                            hitPoint, 0.20f, 0.20f, false,
-                            1f, 0.95f, 0.25f
-                        )
-                    )
+                    explosions.add(ExplosionEffect(hitPoint, 0.20f, 0.20f, false, 1f, 0.95f, 0.25f))
                     if (bestOutcome != FireOutcome.KILL) bestOutcome = FireOutcome.HIT
                 }
             }
         }
 
-        if (hitAny) shotsHit++
+        if (hitAny) {
+            shotsHit++
+            hitStreak++
+        } else {
+            hitStreak = 0
+        }
         if (ammo == 0) startReload()
         return bestOutcome
     }
@@ -789,6 +843,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
             matchTimeSec = matchTimeRemaining.toInt(),
             shotsFired = shotsFired,
             shotsHit = shotsHit,
+            hitStreak = hitStreak,
             ammo = ammo,
             maxAmmo = weapon.magSize,
             isReloading = isReloading,

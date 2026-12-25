@@ -48,14 +48,20 @@ import com.realitywar.ar.combat.GameMode
 import com.realitywar.ar.combat.LaserBeam
 import com.realitywar.ar.combat.MatchConfig
 import com.realitywar.ar.combat.RadarBlip
+import com.realitywar.ar.combat.SkinRepository
 import com.realitywar.ar.combat.TeamSide
 import com.realitywar.ar.combat.Vec3
 import com.realitywar.ar.combat.WeaponRepository
 import com.realitywar.ar.combat.WeaponSpec
+import com.realitywar.ar.data.GameSettingsStore
+import com.realitywar.ar.data.PlayerProfileStore
+import com.realitywar.ar.hardware.GraphicsProfile
+import com.realitywar.ar.hardware.ThermalPerformanceMonitor
 import com.realitywar.ar.net.MultiplayerClient
 import com.realitywar.ar.net.MultiplayerSessionHolder
 import com.realitywar.ar.render.BackgroundRenderer
 import com.realitywar.ar.render.Combat3DRenderer
+import com.realitywar.ar.render.DepthOcclusionHelper
 import com.realitywar.ar.spatial.SensorFusionSmoother
 import com.realitywar.ar.spatial.SharedSpatialAligner
 import java.util.concurrent.atomic.AtomicBoolean
@@ -80,10 +86,12 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private lateinit var damageOverlay: View
 
     private val backgroundRenderer = BackgroundRenderer()
+    private val depthOcclusion = DepthOcclusionHelper()
     private val combatRenderer = Combat3DRenderer()
     private lateinit var combatEngine: CombatEngine
     private lateinit var audioSynth: SciFiAudioSynth
     private lateinit var sensorFusion: SensorFusionSmoother
+    private lateinit var perfMonitor: ThermalPerformanceMonitor
     private val spatialAligner = SharedSpatialAligner()
 
     private var isLiveMultiplayer = false
@@ -99,7 +107,11 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private var liveEvoLevel: Int = 1
     private var liveBannerMsg: String = ""
     private var liveBannerTimer: Float = 0f
+    private var liveShotsFired: Int = 0
+    private var liveShotsHit: Int = 0
     private var poseSendTimer: Float = 0f
+    private var depthSupportedOnDevice: Boolean = false
+    private var progressionSaved: Boolean = false
 
     private val liveLasers = mutableListOf<LaserBeam>()
     private val liveExplosions = mutableListOf<ExplosionEffect>()
@@ -120,10 +132,8 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private val calibrateQueued = AtomicBoolean(false)
 
     private var lastFrameNs = 0L
-    private var fpsCounter = 0
-    private var fpsTimerSec = 0f
-    private var currentFps = 60
     private var hudUpdateTimer = 0f
+    private var currentLightIntensity = 1.0f
 
     private val viewMatrix = FloatArray(16)
     private val projMatrix = FloatArray(16)
@@ -133,6 +143,8 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableFullscreen()
+        GameSettingsStore.load(this)
+        SkinRepository.activeSkinId = PlayerProfileStore.getSelectedSkinId(this)
 
         isLiveMultiplayer = intent.getBooleanExtra("IS_LIVE_MULTIPLAYER", false) &&
             MultiplayerSessionHolder.client != null
@@ -145,10 +157,11 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val team = try {
             TeamSide.valueOf(intent.getStringExtra("PLAYER_TEAM") ?: TeamSide.BLUE.name)
         } catch (_: Exception) { TeamSide.BLUE }
+        val savedName = PlayerProfileStore.loadProfile(this).callsign
 
         val matchConfig = MatchConfig(
             mode = mode,
-            playerName = intent.getStringExtra("PLAYER_NAME") ?: "COMMANDER",
+            playerName = intent.getStringExtra("PLAYER_NAME") ?: savedName,
             playerTeam = team,
             totalPlayers = intent.getIntExtra("TOTAL_PLAYERS", 6),
             roomCode = intent.getStringExtra("ROOM_CODE") ?: "SOLO"
@@ -157,12 +170,13 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         combatEngine = CombatEngine(matchConfig)
         audioSynth = SciFiAudioSynth()
         sensorFusion = SensorFusionSmoother(this)
+        perfMonitor = ThermalPerformanceMonitor(this)
 
         liveWeapon = WeaponRepository.getSelected()
         liveAmmo = liveWeapon.magSize
 
-        combatEngine.onPlayerDamaged = {
-            audioSynth.playDamage()
+        combatEngine.onPlayerDamaged = { pan ->
+            audioSynth.playDamage(pan)
             vibrate(55L, 215)
         }
         combatEngine.onEvoUpgrade = {
@@ -175,15 +189,16 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 spatialAligner.configureRemoteSlot(client.localSlotIndex)
                 client.onLocalDamaged = { _, _, _ ->
                     liveDamageFlash = 1.0f
-                    audioSynth.playDamage()
+                    audioSynth.playDamage(0f)
                     vibrate(60L, 220)
                 }
                 client.onLocalHitConfirm = { isKill ->
+                    liveShotsHit++
                     if (isKill) {
-                        audioSynth.playExplosion()
+                        audioSynth.playExplosion(0f)
                         vibrate(75L, 255)
                     } else {
-                        audioSynth.playHit()
+                        audioSynth.playHit(0f)
                         vibrate(25L, 170)
                     }
                     runOnUiThread { crosshairView.triggerHitMarker() }
@@ -221,16 +236,16 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         radarView = TacticalRadarView(this)
         root.addView(
             radarView,
-            FrameLayout.LayoutParams(210, 210, Gravity.TOP or Gravity.START).apply {
-                leftMargin = 22
-                topMargin = 16
+            FrameLayout.LayoutParams(200, 200, Gravity.TOP or Gravity.START).apply {
+                leftMargin = 20
+                topMargin = 14
             }
         )
 
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(22, 10, 22, 8)
+            setPadding(20, 8, 20, 8)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#88070B14"))
                 cornerRadius = 16f
@@ -238,7 +253,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         }
         hudTopText = TextView(this).apply {
             text = "INITIALIZING ARENA..."
-            textSize = 12.5f
+            textSize = 12f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#00F0FF"))
         }
@@ -250,7 +265,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         }
         killFeedText = TextView(this).apply {
             text = ""
-            textSize = 11f
+            textSize = 10.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#4ADE80"))
         }
@@ -263,7 +278,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            ).apply { topMargin = 12 }
+            ).apply { topMargin = 10 }
         )
 
         val topRight = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -271,18 +286,20 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             calibrateQueued.set(true)
         }
         val restartBtn = makeHudButton("RE-DEPLOY", "#AA1E293B", "#FACC15") {
+            progressionSaved = false
             resetQueued.set(true)
         }
         val exitBtn = makeHudButton("EXIT", "#BBDC2626", "#FFFFFF") {
+            saveProgressionOnce()
             if (isLiveMultiplayer) MultiplayerSessionHolder.stopAll()
             finish()
         }
         if (isLiveMultiplayer) {
-            topRight.addView(calibrateBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 86).apply { rightMargin = 8 })
+            topRight.addView(calibrateBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 82).apply { rightMargin = 8 })
         } else {
-            topRight.addView(restartBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 86).apply { rightMargin = 8 })
+            topRight.addView(restartBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 82).apply { rightMargin = 8 })
         }
-        topRight.addView(exitBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 86))
+        topRight.addView(exitBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 82))
         root.addView(
             topRight,
             FrameLayout.LayoutParams(
@@ -290,17 +307,17 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.END
             ).apply {
-                topMargin = 14
-                rightMargin = 18
+                topMargin = 12
+                rightMargin = 16
             }
         )
 
         bannerText = TextView(this).apply {
-            textSize = 14.5f
+            textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            setPadding(28, 14, 28, 14)
+            setPadding(24, 12, 24, 12)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#CC0F172A"))
                 setStroke(2, Color.parseColor("#00F0FF"))
@@ -314,12 +331,12 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER_HORIZONTAL or Gravity.TOP
-            ).apply { topMargin = 104 }
+            ).apply { topMargin = 102 }
         )
 
         val bottomLeft = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(18, 12, 18, 12)
+            setPadding(16, 10, 16, 10)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#99070B14"))
                 setStroke(2, Color.parseColor("#1E3A5F"))
@@ -328,7 +345,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         }
         hpText = TextView(this).apply {
             text = "SHIELD HP: 500 / 500"
-            textSize = 12f
+            textSize = 11.5f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#4ADE80"))
         }
@@ -336,11 +353,11 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             max = CombatEngine.MAX_PLAYER_HP
             progress = CombatEngine.MAX_PLAYER_HP
             progressTintList = ColorStateList.valueOf(Color.parseColor("#4ADE80"))
-            layoutParams = LinearLayout.LayoutParams(320, 20).apply { bottomMargin = 6 }
+            layoutParams = LinearLayout.LayoutParams(310, 18).apply { bottomMargin = 6 }
         }
         ammoText = TextView(this).apply {
             text = "AMMO: ${liveWeapon.magSize} / ${liveWeapon.magSize}"
-            textSize = 11.5f
+            textSize = 11f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.WHITE)
             setPadding(0, 0, 0, 6)
@@ -351,7 +368,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         bottomLeft.addView(hpText)
         bottomLeft.addView(hpBar)
         bottomLeft.addView(ammoText)
-        bottomLeft.addView(weaponSwitchBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 80))
+        bottomLeft.addView(weaponSwitchBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 76))
 
         root.addView(
             bottomLeft,
@@ -360,8 +377,8 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.START
             ).apply {
-                leftMargin = 20
-                bottomMargin = 16
+                leftMargin = 18
+                bottomMargin = 14
             }
         )
 
@@ -399,8 +416,8 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 }
             }
         }
-        bottomRight.addView(reloadBtn, LinearLayout.LayoutParams(160, 102).apply { rightMargin = 16 })
-        bottomRight.addView(fireBtn, LinearLayout.LayoutParams(182, 182))
+        bottomRight.addView(reloadBtn, LinearLayout.LayoutParams(156, 98).apply { rightMargin = 14 })
+        bottomRight.addView(fireBtn, LinearLayout.LayoutParams(178, 178))
 
         root.addView(
             bottomRight,
@@ -409,12 +426,67 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.END
             ).apply {
-                rightMargin = 24
-                bottomMargin = 16
+                rightMargin = 22
+                bottomMargin = 14
             }
         )
 
         setContentView(root)
+    }
+
+    private fun saveProgressionOnce() {
+        if (progressionSaved) return
+        if (isLiveMultiplayer) {
+            val client = liveClient ?: return
+            val me = client.remotePlayers[client.localPlayerId]
+            val k = me?.kills ?: 0
+            val sc = me?.score ?: 0
+            if (k == 0 && liveShotsFired == 0) return
+            progressionSaved = true
+            val summary = PlayerProfileStore.recordMatchResult(
+                context = this,
+                modeLabel = "LIVE ${client.latestLobby?.mode?.label ?: "SQUAD"}",
+                weaponName = liveWeapon.name,
+                kills = k,
+                score = sc,
+                wave = 1,
+                shotsFired = liveShotsFired,
+                shotsHit = liveShotsHit,
+                isMultiplayer = true,
+                bossKillsInMatch = 0,
+                resultSummary = client.matchEndSummary.ifBlank { "K:$k" }
+            )
+            announceRewards(summary)
+        } else {
+            if (combatEngine.kills == 0 && combatEngine.shotsFired == 0) return
+            progressionSaved = true
+            val isMp = combatEngine.config.mode == GameMode.SQUAD_FFA || combatEngine.config.mode == GameMode.SQUAD_TEAM_3V3
+            val summary = PlayerProfileStore.recordMatchResult(
+                context = this,
+                modeLabel = combatEngine.config.mode.label,
+                weaponName = combatEngine.weapon.name,
+                kills = combatEngine.kills,
+                score = combatEngine.score,
+                wave = combatEngine.wave,
+                shotsFired = combatEngine.shotsFired,
+                shotsHit = combatEngine.shotsHit,
+                isMultiplayer = isMp,
+                bossKillsInMatch = combatEngine.bossKills,
+                resultSummary = "W${combatEngine.wave}"
+            )
+            announceRewards(summary)
+        }
+    }
+
+    private fun announceRewards(r: com.realitywar.ar.data.MatchRewardSummary) {
+        val msg = buildString {
+            append("+${r.xpEarned} XP EARNED!")
+            if (r.leveledUp) append("  LEVEL UP -> LVL ${r.newLevel}!")
+            if (r.newlyUnlockedAchievements.isNotEmpty()) {
+                append("  ACHIEVEMENT: ${r.newlyUnlockedAchievements.first()}")
+            }
+        }
+        runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
     }
 
     private fun makeHudButton(label: String, bgHex: String, textHex: String, onClick: () -> Unit): Button {
@@ -448,11 +520,13 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                         ArCoreApk.InstallStatus.INSTALLED -> Unit
                     }
                     val session = Session(this)
+                    depthSupportedOnDevice = session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)
                     val config = Config(session).apply {
                         focusMode = Config.FocusMode.AUTO
                         updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                         planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
-                        if (session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
+                        lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY
+                        if (depthSupportedOnDevice && GameSettingsStore.depthOcclusionEnabled) {
                             depthMode = Config.DepthMode.AUTOMATIC
                         }
                     }
@@ -488,6 +562,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     override fun onDestroy() {
         super.onDestroy()
+        saveProgressionOnce()
         audioSynth.release()
         synchronized(sessionLock) {
             arSession?.close()
@@ -498,6 +573,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0.03f, 0.05f, 0.1f, 1.0f)
         backgroundRenderer.createOnGlThread()
+        depthOcclusion.createOnGlThread()
         combatRenderer.createOnGlThread()
         lastFrameNs = System.nanoTime()
     }
@@ -516,14 +592,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val nowNs = System.nanoTime()
         val dt = ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.1f)
         lastFrameNs = nowNs
-
-        fpsCounter++
-        fpsTimerSec += dt
-        if (fpsTimerSec >= 0.5f) {
-            currentFps = (fpsCounter / fpsTimerSec).toInt()
-            fpsCounter = 0
-            fpsTimerSec = 0f
-        }
+        perfMonitor.recordFrame(dt)
 
         synchronized(sessionLock) {
             val session = arSession ?: return
@@ -551,6 +620,22 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     }
                     return
                 }
+
+                // Environmental Light Adaptation
+                try {
+                    val est = frame.lightEstimate
+                    if (est.state == com.google.ar.core.LightEstimate.State.VALID) {
+                        currentLightIntensity = (0.55f + est.pixelIntensity * 1.15f).coerceIn(0.60f, 1.32f)
+                    }
+                } catch (_: Throwable) { }
+
+                // Adaptive ARCore Depth Occlusion update
+                val effProfile = perfMonitor.currentTelemetry.effectiveProfile
+                val allowDepth = depthSupportedOnDevice &&
+                    GameSettingsStore.depthOcclusionEnabled &&
+                    effProfile != GraphicsProfile.LOW
+                val throttle = if (effProfile == GraphicsProfile.HIGH) 1 else 2
+                depthOcclusion.update(frame, allowDepth, throttle)
 
                 camera.getViewMatrix(viewMatrix, 0)
                 camera.getProjectionMatrix(projMatrix, 0, 0.05f, 80.0f)
@@ -587,7 +672,6 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val client = liveClient ?: return
         spatialAligner.autoInitializeIfNeeded(camOrigin, forward)
 
-        // Handle Shared AR Spatial Calibration tap
         if (calibrateQueued.compareAndSet(true, false)) {
             val hitOrigin = try {
                 val hits = frame.hitTest(viewportWidth / 2f, viewportHeight / 2f)
@@ -650,17 +734,23 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             myKills >= 3 -> 2
             else -> 1
         }
+        if (client.matchEndSummary.isNotEmpty()) saveProgressionOnce()
 
-        // Send 20Hz local AR pose in Shared Coordinate Space
         poseSendTimer += dt
         if (poseSendTimer >= 0.05f) {
             poseSendTimer = 0f
-            val sharedPos = spatialAligner.localPointToShared(camOrigin)
-            val sharedFwd = spatialAligner.localDirToShared(forward)
-            client.sendPose(sharedPos, sharedFwd, liveWeapon.id)
+            client.sendPose(
+                spatialAligner.localPointToShared(camOrigin),
+                spatialAligner.localDirToShared(forward),
+                liveWeapon.id
+            )
         }
 
-        // Handle local weapon firing (instant client VFX + authoritative server validation)
+        val skin = SkinRepository.getActive()
+        val lr = if (skin.overrideEnergyColor) skin.r else liveWeapon.primaryR
+        val lg = if (skin.overrideEnergyColor) skin.g else liveWeapon.primaryG
+        val lb = if (skin.overrideEnergyColor) skin.b else liveWeapon.primaryB
+
         val shouldFire = singleFireQueued.compareAndSet(true, false) ||
             (fireHeld.get() && liveWeapon.autoFire)
 
@@ -672,6 +762,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 audioSynth.playReload()
             } else {
                 liveAmmo--
+                liveShotsFired++
                 liveFireCooldown = liveWeapon.fireIntervalSec
                 liveRecoil = (liveRecoil + liveWeapon.recoilKick * 8f).coerceAtMost(1.0f)
                 liveMuzzleTimer = 0.065f
@@ -680,11 +771,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
                 val beamEnd = camOrigin + forward * liveWeapon.maxRangeMeters.coerceAtMost(28f)
                 liveLasers.add(
-                    LaserBeam(
-                        muzzlePos, beamEnd, 0.13f, 0.13f,
-                        liveWeapon.primaryR, liveWeapon.primaryG, liveWeapon.primaryB,
-                        if (liveWeapon.id == "chronos_rail") 14f else 9f
-                    )
+                    LaserBeam(muzzlePos, beamEnd, 0.13f, 0.13f, lr, lg, lb, if (liveWeapon.id == "chronos_rail") 14f else 9f)
                 )
 
                 client.sendFire(
@@ -700,7 +787,6 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             }
         }
 
-        // Drain network laser & explosion events
         while (true) {
             val ev = client.pendingLaserEvents.poll() ?: break
             val localStart = spatialAligner.sharedPointToLocal(ev.startShared)
@@ -709,18 +795,11 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             if (ev.isHit && ev.hitPosShared != null) {
                 val hitLocal = spatialAligner.sharedPointToLocal(ev.hitPosShared)
                 liveExplosions.add(
-                    ExplosionEffect(
-                        hitLocal,
-                        if (ev.isKill) 0.50f else 0.22f,
-                        if (ev.isKill) 0.50f else 0.22f,
-                        ev.isKill,
-                        ev.r, ev.g, ev.b
-                    )
+                    ExplosionEffect(hitLocal, if (ev.isKill) 0.50f else 0.22f, if (ev.isKill) 0.50f else 0.22f, ev.isKill, ev.r, ev.g, ev.b)
                 )
             }
         }
 
-        // Smoothly interpolate all remote players into local ARCore world coordinates
         liveRenderUnits.clear()
         var lockedTargetName = ""
         val lobby = client.latestLobby
@@ -768,12 +847,10 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 )
             )
 
-            // Radar blip
             val dx = localPos.x - camOrigin.x
             val dz = localPos.z - camOrigin.z
             blips.add(RadarBlip(dx * rx + dz * rz, dx * fx + dz * fz, if (isAlly) BlipType.ALLY else BlipType.ENEMY))
 
-            // Crosshair target lock indicator
             if (!isAlly && lockedTargetName.isEmpty()) {
                 val oc = camOrigin - localPos
                 val b = oc.dot(forward)
@@ -785,19 +862,10 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             }
         }
 
-        // Decay lasers & explosions
         val lIt = liveLasers.iterator()
-        while (lIt.hasNext()) {
-            val l = lIt.next()
-            l.life -= dt
-            if (l.life <= 0f) lIt.remove()
-        }
+        while (lIt.hasNext()) { val l = lIt.next(); l.life -= dt; if (l.life <= 0f) lIt.remove() }
         val eIt = liveExplosions.iterator()
-        while (eIt.hasNext()) {
-            val e = eIt.next()
-            e.life -= dt
-            if (e.life <= 0f) eIt.remove()
-        }
+        while (eIt.hasNext()) { val e = eIt.next(); e.life -= dt; if (e.life <= 0f) eIt.remove() }
 
         combatRenderer.drawScene(
             viewMatrix = viewMatrix,
@@ -812,12 +880,16 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             muzzleFlashTimer = liveMuzzleTimer,
             isReloading = liveReloading,
             dt = dt,
-            sharedOriginBeacon = if (spatialAligner.isCalibrated && !spatialAligner.remoteArenaMode) spatialAligner.localOrigin else null
+            sharedOriginBeacon = if (spatialAligner.isCalibrated && !spatialAligner.remoteArenaMode) spatialAligner.localOrigin else null,
+            lightIntensity = currentLightIntensity,
+            depthOcclusion = depthOcclusion,
+            skin = skin
         )
 
         hudUpdateTimer += dt
         if (hudUpdateTimer >= 0.05f) {
             hudUpdateTimer = 0f
+            val tel = perfMonitor.currentTelemetry
             val myHp = myState?.hp ?: 500
             val myRespawn = myState?.respawnSec ?: 0f
             val myDeaths = myState?.deaths ?: 0
@@ -826,19 +898,20 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             val s = timeSec % 60
             val banner = if (client.matchEndSummary.isNotEmpty()) client.matchEndSummary else liveBannerMsg
             val calStatus = if (spatialAligner.remoteArenaMode) "REMOTE" else if (spatialAligner.isCalibrated) "ALIGNED" else "UNALIGNED"
+            val reticleHex = if (skin.overrideEnergyColor) skin.accentHex else liveWeapon.accentHex
 
             runOnUiThread {
                 hudTopText.text = if (mode == GameMode.SQUAD_TEAM_3V3) {
-                    "BLUE ${lobby?.blueScore ?: 0} vs ${lobby?.redScore ?: 0} RED  |  %d:%02d  |  K:$myKills D:$myDeaths  |  ${client.pingMs}ms  |  ${currentFps} FPS".format(m, s)
+                    "BLUE ${lobby?.blueScore ?: 0} vs ${lobby?.redScore ?: 0} RED | %d:%02d | K:$myKills D:$myDeaths | ${client.pingMs}ms | ${tel.fps}FPS ${tel.thermalLabel}".format(m, s)
                 } else {
-                    "LIVE FFA  |  K:$myKills D:$myDeaths  |  %d:%02d  |  ${client.pingMs}ms  |  ${currentFps} FPS".format(m, s)
+                    "LIVE FFA | K:$myKills D:$myDeaths | %d:%02d | ${client.pingMs}ms | ${tel.fps}FPS ${tel.thermalLabel}".format(m, s)
                 }
 
                 if (lockedTargetName.isNotEmpty()) {
-                    hudStatusText.text = "LOCKED: $lockedTargetName  |  AR: $calStatus"
+                    hudStatusText.text = "LOCKED: $lockedTargetName | AR:$calStatus | OCCL:${if (depthOcclusion.hasValidDepth) "ON" else "OFF"}"
                     hudStatusText.setTextColor(Color.parseColor("#FF2A5F"))
                 } else {
-                    hudStatusText.text = "LIVE PLAYERS: ${client.remotePlayers.size}/6  |  AR: $calStatus  |  EVO $liveEvoLevel"
+                    hudStatusText.text = "PLAYERS:${client.remotePlayers.size}/6 | AR:$calStatus | EVO $liveEvoLevel | ${tel.effectiveProfile.name}"
                     hudStatusText.setTextColor(if (spatialAligner.isCalibrated || spatialAligner.remoteArenaMode) Color.parseColor("#4ADE80") else Color.parseColor("#FACC15"))
                 }
 
@@ -857,7 +930,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 ammoText.text = "${liveWeapon.name}  |  AMMO: $ammoStr"
                 weaponSwitchBtn.text = "SWAP GUN [${liveWeapon.rangeClass.badge}]"
                 damageOverlay.alpha = (liveDamageFlash * 0.55f).coerceIn(0f, 0.55f)
-                crosshairView.updateState(lockedTargetName.isNotEmpty(), liveWeapon.accentHex)
+                crosshairView.updateState(lockedTargetName.isNotEmpty(), reticleHex)
                 radarView.updateBlips(blips)
 
                 if (banner.isNotEmpty()) {
@@ -896,7 +969,8 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             }
         }
 
-        combatEngine.update(dt, camOrigin, forward)
+        combatEngine.update(dt, camOrigin, forward, right)
+        if (combatEngine.isGameOver) saveProgressionOnce()
 
         val shouldFire = singleFireQueued.compareAndSet(true, false) ||
             (fireHeld.get() && combatEngine.weapon.autoFire)
@@ -925,6 +999,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         }
 
         val lockedTarget = combatEngine.inspectAimTarget(camOrigin, forward)
+        val skin = SkinRepository.getActive()
 
         combatRenderer.drawScene(
             viewMatrix = viewMatrix,
@@ -938,40 +1013,48 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             recoil = combatEngine.recoilAmount,
             muzzleFlashTimer = combatEngine.muzzleFlashTimer,
             isReloading = combatEngine.isReloading,
-            dt = dt
+            dt = dt,
+            lightIntensity = currentLightIntensity,
+            depthOcclusion = depthOcclusion,
+            skin = skin
         )
 
         hudUpdateTimer += dt
         if (hudUpdateTimer >= 0.05f) {
             hudUpdateTimer = 0f
             val hud = combatEngine.snapshot(camOrigin, forward, lockedTarget)
-            updateOfflineHudUi(hud)
+            updateOfflineHudUi(hud, skin.overrideEnergyColor, skin.accentHex)
         }
     }
 
-    private fun updateOfflineHudUi(hud: CombatHudState) {
+    private fun updateOfflineHudUi(hud: CombatHudState, overrideColor: Boolean, skinHex: String) {
         val acc = if (hud.shotsFired > 0) (hud.shotsHit * 100 / hud.shotsFired) else 100
+        val tel = perfMonitor.currentTelemetry
+        val reticleHex = if (overrideColor) skinHex else hud.weapon.accentHex
+
         runOnUiThread {
             hudTopText.text = when (hud.mode) {
                 GameMode.SOLO_WAVES ->
-                    "WAVE ${hud.wave}  |  SCORE ${hud.score}  |  KILLS ${hud.kills}  |  ACC $acc%  |  ${currentFps} FPS"
+                    "WAVE ${hud.wave} | SCR ${hud.score} | K:${hud.kills} | ACC $acc% | ${tel.fps}FPS ${tel.thermalLabel}"
+                GameMode.PRACTICE_RANGE ->
+                    "PRACTICE | HITS:${hud.shotsHit} | STREAK:${hud.hitStreak} | ACC:$acc% | ${tel.fps}FPS"
                 GameMode.SQUAD_TEAM_3V3 -> {
                     val m = hud.matchTimeSec / 60
                     val s = hud.matchTimeSec % 60
-                    "BLUE ${hud.blueScore} vs ${hud.redScore} RED  |  %d:%02d  |  K:${hud.kills} D:${hud.deaths}  |  ${currentFps} FPS".format(m, s)
+                    "BLUE ${hud.blueScore} vs ${hud.redScore} RED | %d:%02d | K:${hud.kills} | ${tel.fps}FPS".format(m, s)
                 }
                 GameMode.SQUAD_FFA -> {
                     val m = hud.matchTimeSec / 60
                     val s = hud.matchTimeSec % 60
-                    "FFA  |  KILLS ${hud.kills}  |  SCORE ${hud.score}  |  %d:%02d  |  ${currentFps} FPS".format(m, s)
+                    "FFA | K:${hud.kills} | SCR ${hud.score} | %d:%02d | ${tel.fps}FPS".format(m, s)
                 }
             }
 
             if (hud.targetLocked) {
-                hudStatusText.text = "LOCKED: ${hud.lockedTargetName}  |  HOSTILES: ${hud.activeEnemies}"
+                hudStatusText.text = "LOCKED: ${hud.lockedTargetName} | OCCL:${if (depthOcclusion.hasValidDepth) "ON" else "OFF"}"
                 hudStatusText.setTextColor(Color.parseColor("#FF2A5F"))
             } else {
-                hudStatusText.text = "AR 6DoF LOCKED  |  HOSTILES: ${hud.activeEnemies}  |  EVO TIER ${hud.evoLevel}"
+                hudStatusText.text = "6DoF LOCKED | TARGETS:${hud.activeEnemies} | EVO ${hud.evoLevel} | ${tel.effectiveProfile.name}"
                 hudStatusText.setTextColor(Color.parseColor("#4ADE80"))
             }
 
@@ -995,7 +1078,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             weaponSwitchBtn.text = "SWAP GUN [${hud.weapon.rangeClass.badge}]"
 
             damageOverlay.alpha = (hud.damageFlash * 0.55f).coerceIn(0f, 0.55f)
-            crosshairView.updateState(hud.targetLocked, hud.weapon.accentHex)
+            crosshairView.updateState(hud.targetLocked, reticleHex)
             radarView.updateBlips(hud.radarBlips)
 
             if (hud.bannerText.isNotEmpty()) {
@@ -1017,6 +1100,7 @@ class ArCombatActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     }
 
     private fun vibrate(ms: Long, amp: Int) {
+        if (!GameSettingsStore.hapticsEnabled) return
         try {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager

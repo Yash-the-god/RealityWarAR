@@ -1,10 +1,32 @@
 package com.realitywar.ar.combat
 
+import com.realitywar.ar.data.PlayerProfile
+
 enum class WeaponRangeClass(val badge: String) {
     SHORT("SHORT RANGE"),
     MID("MID RANGE"),
     RAPID("FAST SMG"),
     LONG("LONG RANGE")
+}
+
+data class WeaponSkin(
+    val id: String,
+    val name: String,
+    val unlockHint: String,
+    val requiredLevel: Int,
+    val requiredKills: Int,
+    val overrideEnergyColor: Boolean,
+    val r: Float,
+    val g: Float,
+    val b: Float,
+    val chassisR: Float,
+    val chassisG: Float,
+    val chassisB: Float,
+    val accentHex: String
+) {
+    fun isUnlockedFor(profile: PlayerProfile): Boolean {
+        return profile.level >= requiredLevel && profile.totalKills >= requiredKills
+    }
 }
 
 data class WeaponSpec(
@@ -33,6 +55,68 @@ data class WeaponSpec(
     val rangeStat: Int
 ) {
     val fireIntervalSec: Float get() = 1f / fireRatePerSec
+}
+
+object SkinRepository {
+    val skins: List<WeaponSkin> = listOf(
+        WeaponSkin(
+            id = "default_evo",
+            name = "OBSIDIAN FACTORY",
+            unlockHint = "Unlocked by default",
+            requiredLevel = 1, requiredKills = 0,
+            overrideEnergyColor = false,
+            r = 0f, g = 0.95f, b = 1f,
+            chassisR = 0.08f, chassisG = 0.11f, chassisB = 0.16f,
+            accentHex = "#00F0FF"
+        ),
+        WeaponSkin(
+            id = "emerald_matrix",
+            name = "EMERALD MATRIX",
+            unlockHint = "Unlock: 5 Kills",
+            requiredLevel = 1, requiredKills = 5,
+            overrideEnergyColor = true,
+            r = 0.08f, g = 1.0f, b = 0.45f,
+            chassisR = 0.05f, chassisG = 0.14f, chassisB = 0.09f,
+            accentHex = "#10B981"
+        ),
+        WeaponSkin(
+            id = "cyber_crimson",
+            name = "CRIMSON OVERDRIVE",
+            unlockHint = "Unlock: Level 2 & 15 Kills",
+            requiredLevel = 2, requiredKills = 15,
+            overrideEnergyColor = true,
+            r = 1.0f, g = 0.12f, b = 0.30f,
+            chassisR = 0.16f, chassisG = 0.05f, chassisB = 0.08f,
+            accentHex = "#F43F5E"
+        ),
+        WeaponSkin(
+            id = "void_plasma",
+            name = "VOID AMETHYST",
+            unlockHint = "Unlock: Level 3 & 35 Kills",
+            requiredLevel = 3, requiredKills = 35,
+            overrideEnergyColor = true,
+            r = 0.72f, g = 0.25f, b = 1.0f,
+            chassisR = 0.11f, chassisG = 0.06f, chassisB = 0.18f,
+            accentHex = "#A855F7"
+        ),
+        WeaponSkin(
+            id = "quantum_gold",
+            name = "QUANTUM ROYAL GOLD",
+            unlockHint = "Unlock: Level 5 & 60 Kills",
+            requiredLevel = 5, requiredKills = 60,
+            overrideEnergyColor = true,
+            r = 1.0f, g = 0.85f, b = 0.14f,
+            chassisR = 0.22f, chassisG = 0.18f, chassisB = 0.05f,
+            accentHex = "#FACC15"
+        )
+    )
+
+    @Volatile
+    var activeSkinId: String = "default_evo"
+
+    fun getActive(): WeaponSkin = skins.find { it.id == activeSkinId } ?: skins.first()
+
+    fun getById(id: String): WeaponSkin = skins.find { it.id == id } ?: skins.first()
 }
 
 object WeaponRepository {

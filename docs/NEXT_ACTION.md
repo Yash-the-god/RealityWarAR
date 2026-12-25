@@ -1,6 +1,5 @@
-# NEXT ACTION - BUILD #3 (PROGRESSION + GRAPHICS PROFILES + PRACTICE RANGE + DEPTH OCCLUSION)
+# NEXT ACTION - PHYSICAL DEVICE QA & PLAYTEST
 
-1. Persistent Player Profile (Callsign, Level, XP, Total Kills, Accuracy, Match History, Unlockable Evo Weapon Skins).
-2. Graphics & Thermal Profiles (Low / Balanced / High / Adaptive FPS scaler tuned for Vivo V2338 5.3GB RAM).
-3. Dedicated Practice Range (Static & Moving Targets, Sensitivity Slider, Aim & Sensor Calibration).
-4. ARCore Depth API real-world occlusion shader where supported, with automatic fallback.
+1. Install v4.0 direct update APK on Vivo V2338 (no uninstall required).
+2. Share direct APK link with 1-5 friends and run live 2-6P Hotspot LAN Team 3v3 & FFA matches.
+3. Report any runtime bug, UI tweak, or balance request for instant hotfix patches.

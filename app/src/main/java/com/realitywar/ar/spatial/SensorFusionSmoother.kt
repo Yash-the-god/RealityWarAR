@@ -6,6 +6,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import com.realitywar.ar.combat.Vec3
+import com.realitywar.ar.data.GameSettingsStore
 import kotlin.math.abs
 
 class SensorFusionSmoother(context: Context) : SensorEventListener {
@@ -42,12 +43,14 @@ class SensorFusionSmoother(context: Context) : SensorEventListener {
             return rawOrigin to rawForward.normalized()
         }
 
+        val mult = GameSettingsStore.aimSensitivity.multiplier
         val speed = angularSpeedRad
-        val alpha = when {
+        val baseAlpha = when {
             speed > 1.8f -> 0.92f
             speed > 0.45f -> 0.78f
-            else -> 0.58f
+            else -> 0.56f
         }
+        val alpha = (baseAlpha * mult).coerceIn(0.35f, 0.98f)
 
         val nextOrigin = Vec3(
             prevOrigin.x + (rawOrigin.x - prevOrigin.x) * 0.85f,
