@@ -325,13 +325,13 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                 else -> EnemyArchetype.SCOUT
             }
 
-            val spreadArc = if (i < 4) 1.85f else 4.2f
+            val spreadArc = if (i < 5) 1.45f else 2.8f
             val t = if (count <= 1) 0f else (i.toFloat() / (count - 1).coerceAtLeast(1)) - 0.5f
             val yaw = baseYaw + t * spreadArc + Random.nextFloat() * 0.25f - 0.125f
             val dist = when (archetype) {
-                EnemyArchetype.BOSS_DREADNOUGHT -> 4.2f
+                EnemyArchetype.BOSS_DREADNOUGHT -> 3.4f
                 EnemyArchetype.PHANTOM_DODGER -> Random.nextFloat() * 1.4f + 2.6f
-                else -> Random.nextFloat() * 1.8f + 2.2f
+                else -> Random.nextFloat() * 1.3f + 1.85f
             }
             val height = Random.nextFloat() * 0.85f - 0.15f
 
@@ -385,7 +385,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                     phase = Random.nextFloat() * 6.28f,
                     hp = finalHp,
                     maxHp = finalHp,
-                    radius = if (archetype == EnemyArchetype.BOSS_DREADNOUGHT) 0.42f else 0.27f,
+                    radius = if (archetype == EnemyArchetype.BOSS_DREADNOUGHT) 0.52f else 0.36f,
                     attackDamage = (baseDmg * dmgScale).toInt(),
                     baseFireCooldown = fireCd,
                     fireTimer = 1.4f + Random.nextFloat() * 1.8f

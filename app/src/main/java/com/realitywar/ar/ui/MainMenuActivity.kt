@@ -3,13 +3,14 @@ package com.realitywar.ar.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.widget.Button
+import android.view.Gravity
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,13 +24,19 @@ import com.realitywar.ar.combat.SkinRepository
 import com.realitywar.ar.combat.WeaponRepository
 import com.realitywar.ar.data.GameSettingsStore
 import com.realitywar.ar.data.PlayerProfileStore
-import com.realitywar.ar.hardware.HardwareAudit
-import com.realitywar.ar.hardware.LocationDiscoveryHelper
+import com.realitywar.ar.ui.cyber.CyberMatrixBackgroundView
+import com.realitywar.ar.ui.cyber.CyberPalette
+import com.realitywar.ar.ui.cyber.CyberPanelDrawable
+import com.realitywar.ar.ui.cyber.CyberWidgets
+import com.realitywar.ar.ui.cyber.EvoWeaponHoloPreviewView
 
 class MainMenuActivity : AppCompatActivity() {
 
-    private lateinit var auditTextView: TextView
-    private lateinit var agentBanner: TextView
+    private lateinit var agentTagView: TextView
+    private lateinit var xpBar: ProgressBar
+    private lateinit var weaponTitleView: TextView
+    private lateinit var weaponSpecsView: TextView
+    private lateinit var holoPreview: EvoWeaponHoloPreviewView
     private var pendingAction: (() -> Unit)? = null
 
     private val cameraPermissionLauncher =
@@ -48,58 +55,149 @@ class MainMenuActivity : AppCompatActivity() {
         GameSettingsStore.load(this)
         SkinRepository.activeSkinId = PlayerProfileStore.getSelectedSkinId(this)
 
-        val root = LinearLayout(this).apply {
+        val rootFrame = FrameLayout(this)
+        rootFrame.addView(CyberMatrixBackgroundView(this))
+
+        val mainCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(34, 18, 34, 18)
+        }
+
+        // === TOP CYBER COMMAND BAR ===
+        val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.parseColor("#060A14"))
-            setPadding(30, 16, 30, 16)
-        }
-
-        // Left Scrollable Command Column
-        val leftScroll = ScrollView(this).apply {
-            isFillViewport = true
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.2f).apply {
-                rightMargin = 20
-            }
-        }
-        val leftCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-        val versionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "4.0"
-        } catch (_: Exception) { "4.0" }
-
-        val title = TextView(this).apply {
-            text = "REALITY WAR AR"
-            textSize = 25f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#00F0FF"))
-            letterSpacing = 0.12f
-        }
-
-        val subtitle = TextView(this).apply {
-            text = "OPERATION REALITY  |  v$versionName  |  500 HP ARENA"
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, 2, 0, 10)
-        }
-
-        agentBanner = TextView(this).apply {
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#FACC15"))
-            setPadding(16, 10, 16, 10)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0F172A"))
-                setStroke(2, Color.parseColor("#334155"))
-                cornerRadius = 14f
-            }
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(20, 10, 20, 10)
+            background = CyberPanelDrawable(
+                fillColor = CyberPalette.GLASS_DARK,
+                borderColor = CyberPalette.NEON_GREEN,
+                cutSizePx = 16f,
+                strokePx = 2f
+            )
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 10 }
+            ).apply { bottomMargin = 16 }
         }
 
-        val soloBtn = createCyberButton("SOLO WAVE CAMPAIGN (ESCALATING AI)", "#00E5FF", "#00141A") {
+        val brandBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f)
+        }
+        brandBox.addView(TextView(this).apply {
+            text = "REALITY WAR // AR"
+            textSize = 21f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(CyberPalette.NEON_GREEN)
+            letterSpacing = 0.14f
+        })
+        agentTagView = TextView(this).apply {
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(CyberPalette.NEON_CYAN)
+        }
+        xpBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            progressTintList = ColorStateList.valueOf(CyberPalette.NEON_GREEN)
+            layoutParams = LinearLayout.LayoutParams(280, 10).apply { topMargin = 4 }
+        }
+        brandBox.addView(agentTagView)
+        brandBox.addView(xpBar)
+
+        val navRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        navRow.addView(
+            CyberWidgets.createChipButton(this, "ARMORY", CyberPalette.NEON_GOLD) {
+                startActivity(Intent(this, LoadoutActivity::class.java))
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = 10 }
+        )
+        navRow.addView(
+            CyberWidgets.createChipButton(this, "PROFILE", CyberPalette.NEON_GREEN) {
+                startActivity(Intent(this, ProfileStatsActivity::class.java))
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = 10 }
+        )
+        navRow.addView(
+            CyberWidgets.createChipButton(this, "SETTINGS", CyberPalette.NEON_CYAN) {
+                startActivity(Intent(this, SettingsActivity::class.java))
+            }
+        )
+
+        topBar.addView(brandBox)
+        topBar.addView(navRow)
+        mainCol.addView(topBar)
+
+        // === BODY: LEFT HOLOGRAPHIC WEAPON BAY  |  RIGHT PLAY MODES ===
+        val bodyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+
+        // Left: Interactive Holo Evo Weapon Preview
+        val holoBay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 18, 24, 18)
+            background = CyberPanelDrawable(
+                fillColor = CyberPalette.GLASS_PANEL,
+                borderColor = CyberPalette.NEON_CYAN,
+                cutSizePx = 26f,
+                strokePx = 2.5f
+            )
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.05f).apply {
+                rightMargin = 20
+            }
+        }
+
+        val bayTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        weaponTitleView = TextView(this).apply {
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val cycleBtn = CyberWidgets.createChipButton(this, "NEXT GUN >", CyberPalette.NEON_GOLD) {
+            WeaponRepository.cycleNext()
+            refreshMenuState()
+        }
+        bayTop.addView(weaponTitleView)
+        bayTop.addView(cycleBtn)
+
+        holoPreview = EvoWeaponHoloPreviewView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+            setOnClickListener { startActivity(Intent(this@MainMenuActivity, LoadoutActivity::class.java)) }
+        }
+
+        weaponSpecsView = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(CyberPalette.TEXT_DIM)
+            gravity = Gravity.CENTER
+            setPadding(0, 6, 0, 0)
+        }
+
+        holoBay.addView(bayTop)
+        holoBay.addView(holoPreview)
+        holoBay.addView(weaponSpecsView)
+
+        // Right: Clean 3-Card Mode Deploy Stack
+        val modesCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.05f)
+        }
+
+        val soloCard = CyberWidgets.createActionCard(
+            context = this,
+            tag = "MODE 01  |  500 HP",
+            title = "SOLO ROBOT WAVES",
+            subtitle = "Escalating Armored AI Robots + Boss Dreadnoughts",
+            accentColor = CyberPalette.NEON_GREEN
+        ) {
             requireCameraThen {
                 val p = PlayerProfileStore.loadProfile(this)
                 startActivity(Intent(this, ArCombatActivity::class.java).apply {
@@ -109,13 +207,25 @@ class MainMenuActivity : AppCompatActivity() {
             }
         }
 
-        val squadBtn = createCyberButton("MULTIPLAYER SQUAD (2-6P TEAM 3v3 & FFA)", "#E11D48", "#FFFFFF") {
+        val mpCard = CyberWidgets.createActionCard(
+            context = this,
+            tag = "MODE 02  |  2-6 FRIENDS  |  ROOM CODE",
+            title = "MULTIPLAYER SQUAD (TEAM 3v3 & FFA)",
+            subtitle = "Create Room Code & Share  •  Join Friend's Code Instantly",
+            accentColor = CyberPalette.NEON_CYAN
+        ) {
             requireCameraThen {
                 startActivity(Intent(this, SquadLobbyActivity::class.java))
             }
         }
 
-        val practiceBtn = createCyberButton("PRACTICE & AIM CALIBRATION RANGE", "#10B981", "#00141A") {
+        val practiceCard = CyberWidgets.createActionCard(
+            context = this,
+            tag = "MODE 03  |  AIM CALIBRATION",
+            title = "PRACTICE RANGE",
+            subtitle = "Static & Moving Holographic Targets + Hit Streak Test",
+            accentColor = CyberPalette.NEON_GOLD
+        ) {
             requireCameraThen {
                 val p = PlayerProfileStore.loadProfile(this)
                 startActivity(Intent(this, ArCombatActivity::class.java).apply {
@@ -125,85 +235,38 @@ class MainMenuActivity : AppCompatActivity() {
             }
         }
 
-        val utilRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val armoryBtn = createCyberButton("EVO ARMORY", "#1E293B", "#FACC15") {
-            startActivity(Intent(this, LoadoutActivity::class.java))
-        }
-        val profileBtn = createCyberButton("PROFILE & XP", "#1E293B", "#4ADE80") {
-            startActivity(Intent(this, ProfileStatsActivity::class.java))
-        }
-        val settingsBtn = createCyberButton("SETTINGS", "#1E293B", "#00F0FF") {
-            startActivity(Intent(this, SettingsActivity::class.java))
-        }
-        utilRow.addView(armoryBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 })
-        utilRow.addView(profileBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 })
-        utilRow.addView(settingsBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        modesCol.addView(soloCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { bottomMargin = 12 })
+        modesCol.addView(mpCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { bottomMargin = 12 })
+        modesCol.addView(practiceCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        leftCol.addView(title)
-        leftCol.addView(subtitle)
-        leftCol.addView(agentBanner)
-        leftCol.addView(soloBtn)
-        leftCol.addView(spacer(8))
-        leftCol.addView(squadBtn)
-        leftCol.addView(spacer(8))
-        leftCol.addView(practiceBtn)
-        leftCol.addView(spacer(10))
-        leftCol.addView(utilRow)
-        leftScroll.addView(leftCol)
+        bodyRow.addView(holoBay)
+        bodyRow.addView(modesCol)
+        mainCol.addView(bodyRow)
 
-        // Right Column: Hardware Intelligence Audit
-        val rightCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.90f)
-        }
-
-        val auditScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0F172A"))
-                setStroke(2, Color.parseColor("#1E3A5F"))
-                cornerRadius = 18f
-            }
-        }
-
-        auditTextView = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
-            textSize = 11f
-            setTextColor(Color.parseColor("#A5F3FC"))
-            setPadding(18, 14, 18, 14)
-        }
-        auditScroll.addView(auditTextView)
-
-        val refreshBtn = createCyberButton("REFRESH HARDWARE AUDIT", "#1E293B", "#00F0FF") {
-            runHardwareAudit()
-        }
-
-        rightCol.addView(auditScroll)
-        rightCol.addView(spacer(8))
-        rightCol.addView(refreshBtn)
-
-        root.addView(leftScroll)
-        root.addView(rightCol)
-        setContentView(root)
-        runHardwareAudit()
+        rootFrame.addView(mainCol)
+        setContentView(rootFrame)
+        refreshMenuState()
     }
 
     override fun onResume() {
         super.onResume()
         GameSettingsStore.load(this)
+        refreshMenuState()
+    }
+
+    private fun refreshMenuState() {
         val p = PlayerProfileStore.loadProfile(this)
         SkinRepository.activeSkinId = p.selectedSkinId
         val w = WeaponRepository.getSelected()
         val s = SkinRepository.getActive()
-        agentBanner.text = "${p.callsign} [LVL ${p.level} ${p.rankTitle}]  |  KILLS: ${p.totalKills}\n" +
-            "GUN: ${w.name} (${s.name})  |  GFX: ${GameSettingsStore.graphicsProfile.name}"
-        runHardwareAudit()
-    }
 
-    private fun runHardwareAudit() {
-        val report = HardwareAudit.inspect(this)
-        val loc = LocationDiscoveryHelper.getCoarseZoneTag(this)
-        auditTextView.text = report.toFormattedText() + "\n$loc\nDepth Occl  : ${if (GameSettingsStore.depthOcclusionEnabled) "ON" else "OFF"}"
+        agentTagView.text = "AGENT ${p.callsign}  •  LVL ${p.level} ${p.rankTitle}  •  KILLS: ${p.totalKills}"
+        xpBar.max = p.xpForNextLevel
+        xpBar.progress = p.xpInCurrentLevel
+
+        weaponTitleView.text = "${w.name}  [${w.rangeClass.badge}]"
+        holoPreview.setWeapon(w, if (s.overrideEnergyColor) s.accentHex else w.accentHex)
+        weaponSpecsView.text = "SKIN: ${s.name}  |  DMG ${w.damagePerPellet * w.pelletsPerShot}  |  MAG ${w.magSize}  |  TAP GUN TO CUSTOMIZE"
     }
 
     private fun requireCameraThen(action: () -> Unit) {
@@ -214,27 +277,6 @@ class MainMenuActivity : AppCompatActivity() {
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
-
-    private fun createCyberButton(label: String, bgHex: String, textHex: String, onClick: () -> Unit): Button {
-        return Button(this).apply {
-            text = label
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor(textHex))
-            setPadding(16, 13, 16, 13)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor(bgHex))
-                cornerRadius = 14f
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun spacer(px: Int): TextView = TextView(this).apply { layoutParams = LinearLayout.LayoutParams(1, px) }
 
     private fun enableFullscreen() {
         WindowCompat.setDecorFitsSystemWindows(window, false)

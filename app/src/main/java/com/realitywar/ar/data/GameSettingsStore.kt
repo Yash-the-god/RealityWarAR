@@ -4,13 +4,13 @@ import android.content.Context
 import com.realitywar.ar.hardware.GraphicsProfile
 
 enum class AimSensitivityMode(val label: String, val multiplier: Float) {
-    PRECISION("PRECISION (SMOOTH)", 0.72f),
+    PRECISION("PRECISION", 0.72f),
     BALANCED("BALANCED", 1.0f),
-    SNAPPY("SNAPPY (FAST)", 1.32f)
+    SNAPPY("SNAPPY", 1.32f)
 }
 
 object GameSettingsStore {
-    private const val PREFS = "rw_settings_v4"
+    private const val PREFS = "rw_settings_v5"
 
     @Volatile var graphicsProfile: GraphicsProfile = GraphicsProfile.ADAPTIVE
         private set
@@ -22,7 +22,7 @@ object GameSettingsStore {
         private set
     @Volatile var hapticsEnabled: Boolean = true
         private set
-    @Volatile var depthOcclusionEnabled: Boolean = true
+    @Volatile var depthOcclusionEnabled: Boolean = false
         private set
     @Volatile var locationTagEnabled: Boolean = false
         private set
@@ -38,7 +38,7 @@ object GameSettingsStore {
         sfxEnabled = sp.getBoolean("sfx", true)
         masterVolume = sp.getFloat("vol", 0.85f).coerceIn(0.1f, 1.0f)
         hapticsEnabled = sp.getBoolean("haptics", true)
-        depthOcclusionEnabled = sp.getBoolean("depth", true)
+        depthOcclusionEnabled = sp.getBoolean("depth", false)
         locationTagEnabled = sp.getBoolean("loc", false)
     }
 
