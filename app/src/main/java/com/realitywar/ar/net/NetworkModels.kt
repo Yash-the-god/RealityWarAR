@@ -30,16 +30,24 @@ data class NetPlayerState(
     var deaths: Int,
     var score: Int,
     var respawnSec: Float,
+    var spawnProtectSec: Float,
     var isCalibrated: Boolean,
     var targetSharedPos: Vec3,
     var renderSharedPos: Vec3,
-    var sharedForward: Vec3,
-    var hitFlash: Float = 0f
+    var sharedVelocity: Vec3,
+    var targetSharedForward: Vec3,
+    var renderSharedForward: Vec3,
+    var lastStateRecvMs: Long = 0L,
+    var hitFlash: Float = 0f,
+    var walkCycle: Float = 0f
 ) {
     val isAlive: Boolean get() = hp > 0 && respawnSec <= 0f
 }
 
 data class NetLaserEvent(
+    val shooterId: String,
+    val victimId: String,
+    val victimName: String,
     val startShared: Vec3,
     val endShared: Vec3,
     val weaponId: String,
@@ -49,6 +57,8 @@ data class NetLaserEvent(
     val width: Float,
     val isHit: Boolean,
     val isKill: Boolean,
+    val isHeadshot: Boolean,
+    val damageDealt: Int,
     val hitPosShared: Vec3?
 )
 
@@ -56,6 +66,7 @@ data class LobbySnapshot(
     val roomCode: String,
     val mode: GameMode,
     val started: Boolean,
+    val matchEnded: Boolean,
     val hostId: String,
     val players: List<NetPlayerState>,
     val blueScore: Int,
@@ -64,11 +75,10 @@ data class LobbySnapshot(
 )
 
 /**
- * Encodes a Host's real Wi-Fi / Hotspot LAN IPv4 into a short 6-character shareable Room Code
- * (e.g. "H4K9M2") so friends NEVER have to type IP addresses — just type the code and join!
+ * Encodes Host's real Wi-Fi / Hotspot LAN IPv4 into a 6-char shareable Room Code.
  */
 object RoomCodeCodec {
-    private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // 32 unambiguous chars
+    private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
     fun encodeLanIpToRoomCode(ip: String): String {
         val parts = ip.split(".").mapNotNull { it.toIntOrNull() }
@@ -76,7 +86,7 @@ object RoomCodeCodec {
             return "R" + encodeBits(Random.nextLong(0, 1L shl 25), 5)
         }
         val (a, b, c, d) = parts
-        val salt = Random.nextInt(0, 512).toLong() // 9-bit random room salt
+        val salt = Random.nextInt(0, 512).toLong()
 
         return when {
             a == 192 && b == 168 -> {
@@ -158,10 +168,6 @@ object NetUtils {
     const val DEFAULT_WS_PORT = 8765
     const val DEFAULT_UDP_PORT = 8766
 
-    /**
-     * Strictly filters out cellular 464XLAT dummy IPs (192.0.0.x), link-local (169.254.x.x),
-     * and mobile data interfaces (rmnet/ccmni/clat) so Android Hotspot & Wi-Fi IPs are always chosen!
-     */
     fun getLocalIpv4Address(): String {
         var bestIp = "127.0.0.1"
         var bestScore = -1
@@ -183,8 +189,6 @@ object NetUtils {
                     val addr = addrs.nextElement()
                     if (addr !is Inet4Address || addr.isLoopbackAddress) continue
                     val ip = addr.hostAddress ?: continue
-
-                    // Skip 464XLAT (192.0.0.x), link-local (169.254.x.x), CGNAT (100.64.x.x)
                     if (ip.startsWith("192.0.0.") || ip.startsWith("169.254.") || ip.startsWith("127.")) continue
 
                     val is192168 = ip.startsWith("192.168.")

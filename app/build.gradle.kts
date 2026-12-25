@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 6
+val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 7
 val persistentKeystore = file("realitywar.p12")
 
 android {
@@ -15,7 +15,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = ciRunNumber
-        versionName = "5.0.$ciRunNumber-cyber-ops"
+        versionName = "6.0.$ciRunNumber-pro-flawless"
     }
 
     signingConfigs {

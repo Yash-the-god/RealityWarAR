@@ -2,6 +2,7 @@ package com.realitywar.ar.render
 
 import android.opengl.GLES20
 import android.opengl.Matrix
+import com.realitywar.ar.combat.BloodParticle
 import com.realitywar.ar.combat.CombatUnit
 import com.realitywar.ar.combat.EnemyArchetype
 import com.realitywar.ar.combat.ExplosionEffect
@@ -53,7 +54,7 @@ class Combat3DRenderer {
     private val mvMatrix = FloatArray(16)
     private val vpMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
-    private val gunRootMatrix = FloatArray(16)
+    private val rootMatrix = FloatArray(16)
     private val partMatrix = FloatArray(16)
     private var currentViewMatrix = FloatArray(16)
 
@@ -82,7 +83,6 @@ class Combat3DRenderer {
             }
         """.trimIndent()
 
-        // Fixed 13-bit DEPTH16 decoding + holographic X-ray fallback (never invisible!)
         val fsCode = """
             precision mediump float;
             uniform vec4 u_Color;
@@ -238,7 +238,9 @@ class Combat3DRenderer {
         sharedOriginBeacon: Vec3? = null,
         lightIntensity: Float = 1.0f,
         depthOcclusion: DepthOcclusionHelper? = null,
-        skin: WeaponSkin = SkinRepository.getActive()
+        skin: WeaponSkin = SkinRepository.getActive(),
+        bloodParticles: List<BloodParticle> = emptyList(),
+        calibrationPointB: Vec3? = null
     ) {
         animTime += dt
         val spinAngle = (animTime * 115f) % 360f
@@ -264,10 +266,16 @@ class Combat3DRenderer {
             GLES20.glUniform1f(useDepthUniform, 0.0f)
         }
 
+        // 0. 2-Point AR Calibration Beacons (Point A = Emerald, Point B = Gold + Axis Line)
         if (sharedOriginBeacon != null) {
-            drawCalibrationBeacon(sharedOriginBeacon, spinAngle)
+            drawCalibrationBeacon(sharedOriginBeacon, spinAngle, 0.0f, 1.0f, 0.62f)
+            if (calibrationPointB != null) {
+                drawCalibrationBeacon(calibrationPointB, -spinAngle, 1.0f, 0.84f, 0.12f)
+                drawWorldLine(sharedOriginBeacon, calibrationPointB, 0.0f, 0.95f, 1.0f, 0.85f, 6f)
+            }
         }
 
+        // 1. World Combatants (Robots, Practice Bullseyes, Rotating/Running Cyber-Trooper Avatars)
         for (u in units) {
             if (!u.isAlive) continue
             when (u.archetype) {
@@ -277,7 +285,19 @@ class Combat3DRenderer {
             }
         }
 
-        // Lasers (full emissive neon)
+        // 2. 3D Crimson Blood Splatter Impact Droplets (High-Contrast Emissive)
+        for (bp in bloodParticles) {
+            val alpha = (bp.life / bp.maxLife).coerceIn(0f, 1f)
+            drawWorldOcta(
+                bp.pos.x, bp.pos.y, bp.pos.z,
+                bp.size, bp.size * 1.25f, bp.size,
+                spinAngle * 4f,
+                bp.r, bp.g, bp.b, alpha * 0.96f,
+                emissive = 0.85f
+            )
+        }
+
+        // 3. Laser Beams
         disableNormals()
         GLES20.glUniform1f(emissiveUniform, 1.0f)
         Matrix.setIdentityM(modelMatrix, 0)
@@ -295,12 +315,12 @@ class Combat3DRenderer {
             GLES20.glDrawArrays(GLES20.GL_LINES, 0, 2)
         }
 
-        // Plasma Bolts
+        // 4. Flying Plasma Bolts
         for (b in bolts) {
-            drawWorldOcta(b.pos.x, b.pos.y, b.pos.z, 0.11f, 0.11f, 0.11f, spinAngle * 3f, b.r, b.g, b.b, 1.0f, emissive = 1.0f)
+            drawWorldOcta(b.pos.x, b.pos.y, b.pos.z, 0.11f, 0.11f, 0.11f, spinAngle * 3f, b.r, b.g, b.b, 1.0f, 1.0f)
         }
 
-        // Shockwave Explosions
+        // 5. Shockwave Explosions
         disableNormals()
         GLES20.glUniform1f(emissiveUniform, 1.0f)
         for (e in explosions) {
@@ -320,7 +340,7 @@ class Combat3DRenderer {
             GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, ringVertexCount)
         }
 
-        // 1st-Person 3D Evo Laser Rifle (Never occluded, crisp 3D directional lighting)
+        // 6. First-Person 3D Evo Laser Rifle Viewmodel
         GLES20.glUniform1f(useDepthUniform, 0.0f)
         GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
         drawFirstPersonEvoWeapon(projMatrix, weapon, skin, evoLevel, recoil, muzzleFlashTimer, isReloading, spinAngle)
@@ -346,41 +366,45 @@ class Combat3DRenderer {
         GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
     }
 
-    /**
-     * Multi-part, high-contrast 3D Armored Combat Robot (2x visibility vs v4):
-     * Bright steel-alloy body + armored head + glowing neon visor eye + twin wing cannons + spinning reactor core + HP halo.
-     */
+    private fun drawWorldLine(a: Vec3, b: Vec3, r: Float, g: Float, bl: Float, alpha: Float, width: Float) {
+        disableNormals()
+        GLES20.glUniform1f(emissiveUniform, 1.0f)
+        Matrix.setIdentityM(modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(modelUniform, 1, false, modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpUniform, 1, false, vpMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvUniform, 1, false, currentViewMatrix, 0)
+        GLES20.glLineWidth(width)
+        GLES20.glUniform4f(colorUniform, r, g, bl, alpha)
+        lineBuffer.position(0)
+        lineBuffer.put(floatArrayOf(a.x, a.y, a.z, b.x, b.y, b.z))
+        lineBuffer.position(0)
+        GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, lineBuffer)
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, 2)
+    }
+
     private fun drawArmoredCombatRobot(u: CombatUnit, spinAngle: Float) {
         val (nr, ng, nb) = when (u.archetype) {
             EnemyArchetype.BOSS_DREADNOUGHT -> Triple(1.0f, 0.14f, 0.25f)
             EnemyArchetype.PHANTOM_DODGER -> Triple(0.85f, 0.22f, 1.0f)
             EnemyArchetype.STRIKER -> Triple(1.0f, 0.48f, 0.05f)
-            else -> Triple(0.0f, 1.0f, 0.58f) // Bright Cyber-Hacker Neon Green/Cyan
+            else -> Triple(0.0f, 1.0f, 0.58f)
         }
 
         val hit = u.hitFlash > 0.1f
         val s = u.radius * 1.45f
         val armorR = if (hit) 1f else if (u.archetype == EnemyArchetype.BOSS_DREADNOUGHT) 0.34f else 0.72f
-        val armorG = if (hit) 1f else if (u.archetype == EnemyArchetype.BOSS_DREADNOUGHT) 0.16f else 0.78f
-        val armorB = if (hit) 1f else if (u.archetype == EnemyArchetype.BOSS_DREADNOUGHT) 0.22f else 0.86f
-        val yaw = (spinAngle * 0.45f + u.id * 55f) % 360f
+        val armorG = if (hit) 0.2f else if (u.archetype == EnemyArchetype.BOSS_DREADNOUGHT) 0.16f else 0.78f
+        val armorB = if (hit) 0.2f else if (u.archetype == EnemyArchetype.BOSS_DREADNOUGHT) 0.22f else 0.86f
+        val yaw = u.facingYawDeg
 
-        // 1. Main Armored Chest Chassis (Bright Titanium Steel)
         drawWorldBox(u.pos.x, u.pos.y, u.pos.z, s * 0.95f, s * 0.95f, s * 0.72f, yaw, armorR, armorG, armorB, 1.0f, 0.0f)
-        // 2. Armored Head Dome
         drawWorldBox(u.pos.x, u.pos.y + s * 0.68f, u.pos.z, s * 0.62f, s * 0.42f, s * 0.58f, yaw, armorR * 0.85f, armorG * 0.85f, armorB * 0.92f, 1.0f, 0.0f)
-        // 3. Bright Glowing Neon Visor Eye Strip (100% Emissive)
         drawWorldBox(u.pos.x, u.pos.y + s * 0.70f, u.pos.z, s * 0.68f, s * 0.15f, s * 0.64f, yaw, nr, ng, nb, 1.0f, 1.0f)
-        // 4. Twin Armored Side Weapon Wings
         drawWorldBox(u.pos.x, u.pos.y + s * 0.08f, u.pos.z, s * 2.15f, s * 0.24f, s * 0.34f, yaw, armorR * 0.75f, armorG * 0.78f, armorB * 0.85f, 1.0f, 0.0f)
-        // 5. Glowing Neon Wingtip Laser Emitters
         drawWorldBox(u.pos.x, u.pos.y + s * 0.08f, u.pos.z, s * 2.30f, s * 0.12f, s * 0.16f, yaw, nr, ng, nb, 1.0f, 1.0f)
-        // 6. Lower Thruster Pod
         drawWorldBox(u.pos.x, u.pos.y - s * 0.66f, u.pos.z, s * 0.44f, s * 0.34f, s * 0.44f, yaw, nr, ng, nb, 0.95f, 1.0f)
-        // 7. Spinning Plasma Core Crystal in Chest
         drawWorldOcta(u.pos.x, u.pos.y, u.pos.z, s * 0.58f, s * 0.58f, s * 0.58f, -spinAngle * 2f, nr, ng, nb, 0.98f, 1.0f)
 
-        // 8. Bright Rotating Shield & Health Ring
         disableNormals()
         GLES20.glUniform1f(emissiveUniform, 1.0f)
         Matrix.setIdentityM(modelMatrix, 0)
@@ -396,7 +420,6 @@ class Combat3DRenderer {
         GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, ringVertexCount)
 
         if (u.archetype == EnemyArchetype.BOSS_DREADNOUGHT) {
-            // Second gold dreadnought halo
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, u.pos.x, u.pos.y, u.pos.z)
             Matrix.rotateM(modelMatrix, 0, 90f, 1f, 0f, 0f)
@@ -409,6 +432,12 @@ class Combat3DRenderer {
         }
     }
 
+    /**
+     * Full 3D Articulated Cyber-Trooper Avatar:
+     * Rotates dynamically to match the real friend's camera aim direction (u.facingYawDeg),
+     * animates running legs & arms from u.walkCycle, holds a glowing 3D laser rifle pointing forward (+Z),
+     * and shows a Spawn Protection halo after respawning.
+     */
     private fun drawCyberTrooperAvatar(u: CombatUnit, spinAngle: Float) {
         val (tr, tg, tb) = when {
             u.isAlly || u.team == TeamSide.BLUE -> Triple(0.08f, 0.72f, 1.0f)
@@ -416,24 +445,39 @@ class Combat3DRenderer {
             else -> Triple(1.0f, 0.78f, 0.08f)
         }
         val hit = u.hitFlash > 0.1f
-        val bodyR = if (hit) 1f else 0.72f
-        val bodyG = if (hit) 1f else 0.78f
-        val bodyB = if (hit) 1f else 0.85f
+        val bodyR = if (hit) 1.0f else 0.74f
+        val bodyG = if (hit) 0.18f else 0.80f
+        val bodyB = if (hit) 0.22f else 0.88f
 
-        // Exo-Suit Torso + Glowing Team Chest Plate
-        drawWorldBox(u.pos.x, u.pos.y - 0.10f, u.pos.z, 0.44f, 0.58f, 0.28f, 0f, bodyR, bodyG, bodyB, 1.0f, 0.0f)
-        drawWorldBox(u.pos.x, u.pos.y - 0.04f, u.pos.z, 0.48f, 0.22f, 0.32f, 0f, tr, tg, tb, 1.0f, 1.0f)
-        // Cyber Helmet + Glowing Visor
-        drawWorldBox(u.pos.x, u.pos.y + 0.35f, u.pos.z, 0.28f, 0.28f, 0.28f, 0f, bodyR, bodyG, bodyB, 1.0f, 0.0f)
-        drawWorldBox(u.pos.x, u.pos.y + 0.37f, u.pos.z, 0.31f, 0.10f, 0.31f, 0f, tr, tg, tb, 1.0f, 1.0f)
-        // Shoulder Armor Pauldrons
-        drawWorldBox(u.pos.x, u.pos.y + 0.12f, u.pos.z, 0.68f, 0.16f, 0.28f, 0f, tr, tg, tb, 1.0f, 0.4f)
+        Matrix.setIdentityM(rootMatrix, 0)
+        Matrix.translateM(rootMatrix, 0, u.pos.x, u.pos.y, u.pos.z)
+        Matrix.rotateM(rootMatrix, 0, u.facingYawDeg, 0f, 1f, 0f)
 
-        // Overhead Shield Halo
+        val legSwing = sin(u.walkCycle) * 28f
+
+        // 1. Armored Exo-Suit Torso + Glowing Team Chest Core
+        drawAvatarPart(0f, -0.06f, 0f, 0f, 0.42f, 0.54f, 0.26f, bodyR, bodyG, bodyB, 1.0f, 0.0f)
+        drawAvatarPart(0f, -0.02f, 0.04f, 0f, 0.45f, 0.20f, 0.24f, tr, tg, tb, 1.0f, 1.0f)
+        // 2. Cyber Helmet + Forward-Facing Glowing Visor (+Z)
+        drawAvatarPart(0f, 0.36f, 0f, 0f, 0.28f, 0.28f, 0.28f, bodyR, bodyG, bodyB, 1.0f, 0.0f)
+        drawAvatarPart(0f, 0.38f, 0.11f, 0f, 0.26f, 0.10f, 0.12f, tr, tg, tb, 1.0f, 1.0f)
+        // 3. Shoulder Armor Pauldrons
+        drawAvatarPart(0f, 0.15f, 0f, 0f, 0.66f, 0.14f, 0.28f, tr, tg, tb, 1.0f, 0.35f)
+        // 4. Left & Right Animated Running Legs
+        drawAvatarPart(-0.13f, -0.54f, 0f, legSwing, 0.16f, 0.46f, 0.18f, bodyR * 0.72f, bodyG * 0.75f, bodyB * 0.82f, 1.0f, 0.0f)
+        drawAvatarPart(0.13f, -0.54f, 0f, -legSwing, 0.16f, 0.46f, 0.18f, bodyR * 0.72f, bodyG * 0.75f, bodyB * 0.82f, 1.0f, 0.0f)
+        // 5. Left Arm + Right Weapon Arm
+        drawAvatarPart(-0.29f, -0.04f, 0.06f, -legSwing * 0.5f, 0.13f, 0.40f, 0.14f, bodyR * 0.82f, bodyG * 0.82f, bodyB * 0.88f, 1.0f, 0.0f)
+        drawAvatarPart(0.28f, 0.02f, 0.18f, 0f, 0.13f, 0.14f, 0.34f, bodyR * 0.85f, bodyG * 0.85f, bodyB * 0.90f, 1.0f, 0.0f)
+        // 6. Held 3D Laser Rifle pointing forward (+Z)
+        drawAvatarPart(0.28f, 0.04f, 0.42f, 0f, 0.08f, 0.10f, 0.48f, 0.14f, 0.18f, 0.25f, 1.0f, 0.0f)
+        drawAvatarPart(0.28f, 0.06f, 0.46f, 0f, 0.04f, 0.04f, 0.46f, tr, tg, tb, 1.0f, 1.0f)
+
+        // 7. Overhead Health Ring (and Spawn Protection Shield Ring if active)
         disableNormals()
         GLES20.glUniform1f(emissiveUniform, 1.0f)
         Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, u.pos.x, u.pos.y + 0.62f, u.pos.z)
+        Matrix.translateM(modelMatrix, 0, u.pos.x, u.pos.y + 0.64f, u.pos.z)
         Matrix.rotateM(modelMatrix, 0, spinAngle, 0f, 1f, 0f)
         Matrix.scaleM(modelMatrix, 0, 0.28f, 0.28f, 0.28f)
         uploadWorldMatrices()
@@ -443,6 +487,42 @@ class Combat3DRenderer {
         ringBuffer.position(0)
         GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, ringBuffer)
         GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, ringVertexCount)
+
+        if (u.spawnProtected) {
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, u.pos.x, u.pos.y, u.pos.z)
+            Matrix.rotateM(modelMatrix, 0, spinAngle * 2f, 0.2f, 1f, 0.2f)
+            Matrix.scaleM(modelMatrix, 0, 0.56f, 0.56f, 0.56f)
+            uploadWorldMatrices()
+            GLES20.glLineWidth(6f)
+            GLES20.glUniform4f(colorUniform, 0.0f, 1.0f, 1.0f, 0.85f)
+            GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, ringVertexCount)
+        }
+    }
+
+    private fun drawAvatarPart(
+        tx: Float, ty: Float, tz: Float,
+        pitchDeg: Float,
+        sx: Float, sy: Float, sz: Float,
+        r: Float, g: Float, b: Float, a: Float,
+        emissive: Float
+    ) {
+        Matrix.setIdentityM(partMatrix, 0)
+        Matrix.translateM(partMatrix, 0, tx, ty, tz)
+        if (pitchDeg != 0f) Matrix.rotateM(partMatrix, 0, pitchDeg, 1f, 0f, 0f)
+        Matrix.scaleM(partMatrix, 0, sx, sy, sz)
+        Matrix.multiplyMM(modelMatrix, 0, rootMatrix, 0, partMatrix, 0)
+        uploadWorldMatrices()
+        GLES20.glUniform1f(emissiveUniform, emissive)
+        GLES20.glUniform4f(colorUniform, r, g, b, a)
+        cubePosBuf.position(0)
+        cubeNormBuf.position(0)
+        GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, cubePosBuf)
+        if (normalAttr >= 0) {
+            GLES20.glEnableVertexAttribArray(normalAttr)
+            GLES20.glVertexAttribPointer(normalAttr, 3, GLES20.GL_FLOAT, false, 0, cubeNormBuf)
+        }
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, cubeVertexCount)
     }
 
     private fun drawPracticeBullseye(u: CombatUnit, spinAngle: Float) {
@@ -472,31 +552,21 @@ class Combat3DRenderer {
         drawWorldOcta(u.pos.x, u.pos.y, u.pos.z, s * 0.42f, s * 0.42f, s * 0.42f, spinAngle, 1f, 0.85f, 0.12f, 1.0f, 1.0f)
     }
 
-    private fun drawCalibrationBeacon(pos: Vec3, spinAngle: Float) {
+    private fun drawCalibrationBeacon(pos: Vec3, spinAngle: Float, r: Float, g: Float, b: Float) {
         disableNormals()
         GLES20.glUniform1f(emissiveUniform, 1.0f)
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, pos.x, pos.y, pos.z)
         Matrix.rotateM(modelMatrix, 0, spinAngle * 0.8f, 0f, 1f, 0f)
-        Matrix.scaleM(modelMatrix, 0, 0.30f, 0.30f, 0.30f)
+        Matrix.scaleM(modelMatrix, 0, 0.28f, 0.28f, 0.28f)
         uploadWorldMatrices()
-        GLES20.glLineWidth(6f)
-        GLES20.glUniform4f(colorUniform, 0.0f, 1.0f, 0.65f, 0.95f)
+        GLES20.glLineWidth(6.5f)
+        GLES20.glUniform4f(colorUniform, r, g, b, 0.96f)
         ringBuffer.position(0)
         GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, ringBuffer)
         GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, ringVertexCount)
 
-        Matrix.setIdentityM(modelMatrix, 0)
-        GLES20.glUniformMatrix4fv(modelUniform, 1, false, modelMatrix, 0)
-        GLES20.glUniformMatrix4fv(mvpUniform, 1, false, vpMatrix, 0)
-        GLES20.glUniformMatrix4fv(mvUniform, 1, false, currentViewMatrix, 0)
-        GLES20.glLineWidth(5f)
-        GLES20.glUniform4f(colorUniform, 0.0f, 0.95f, 1.0f, 0.75f)
-        lineBuffer.position(0)
-        lineBuffer.put(floatArrayOf(pos.x, pos.y, pos.z, pos.x, pos.y + 1.1f, pos.z))
-        lineBuffer.position(0)
-        GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, lineBuffer)
-        GLES20.glDrawArrays(GLES20.GL_LINES, 0, 2)
+        drawWorldLine(pos, Vec3(pos.x, pos.y + 1.05f, pos.z), r, g, b, 0.82f, 5.5f)
     }
 
     private fun drawWorldBox(
@@ -562,10 +632,10 @@ class Combat3DRenderer {
         val reloadPitch = if (isReloading) -32f else 0f
         val reloadDrop = if (isReloading) -0.08f else 0f
 
-        Matrix.setIdentityM(gunRootMatrix, 0)
-        Matrix.translateM(gunRootMatrix, 0, 0.24f + bobX, -0.21f + bobY + reloadDrop, -0.54f + recoil * 0.09f)
-        Matrix.rotateM(gunRootMatrix, 0, -7f, 0f, 1f, 0f)
-        Matrix.rotateM(gunRootMatrix, 0, recoil * 11f + reloadPitch, 1f, 0f, 0f)
+        Matrix.setIdentityM(rootMatrix, 0)
+        Matrix.translateM(rootMatrix, 0, 0.24f + bobX, -0.21f + bobY + reloadDrop, -0.54f + recoil * 0.09f)
+        Matrix.rotateM(rootMatrix, 0, -7f, 0f, 1f, 0f)
+        Matrix.rotateM(rootMatrix, 0, recoil * 11f + reloadPitch, 1f, 0f, 0f)
 
         val len = weapon.barrelLengthScale
         val wid = weapon.barrelWidthScale
@@ -587,13 +657,12 @@ class Combat3DRenderer {
         drawGunCube(projMatrix, 0f, 0.078f, 0.01f, 0.050f, 0.036f, 0.07f, cr, cg, cb, 0.92f, 0.0f)
         drawGunCube(projMatrix, 0f, 0.078f, 0.01f, 0.032f, 0.018f, 0.012f, pr, pg, pb, 0.75f, 1.0f)
 
-        // Spinning Evo Energy Core
         Matrix.setIdentityM(partMatrix, 0)
         Matrix.translateM(partMatrix, 0, 0f, 0.012f, -0.04f)
         Matrix.rotateM(partMatrix, 0, spinAngle * (1.2f + evoLevel * 0.6f), 0f, 0f, 1f)
         Matrix.rotateM(partMatrix, 0, 45f, 1f, 1f, 0f)
         Matrix.scaleM(partMatrix, 0, 0.036f, 0.036f, 0.036f)
-        Matrix.multiplyMM(modelMatrix, 0, gunRootMatrix, 0, partMatrix, 0)
+        Matrix.multiplyMM(modelMatrix, 0, rootMatrix, 0, partMatrix, 0)
         Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, modelMatrix, 0)
         GLES20.glUniformMatrix4fv(modelUniform, 1, false, modelMatrix, 0)
         GLES20.glUniformMatrix4fv(mvUniform, 1, false, modelMatrix, 0)
@@ -609,7 +678,6 @@ class Combat3DRenderer {
         }
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, octaVertexCount)
 
-        // Evo Tier I-III Floating Halo Rings
         disableNormals()
         GLES20.glUniform1f(emissiveUniform, 1.0f)
         for (i in 0 until evoLevel) {
@@ -619,7 +687,7 @@ class Combat3DRenderer {
             Matrix.rotateM(partMatrix, 0, spinAngle * (if (i % 2 == 0) 2f else -2.5f), 0f, 1f, 0f)
             val rScale = 0.048f + i * 0.009f
             Matrix.scaleM(partMatrix, 0, rScale, rScale, rScale)
-            Matrix.multiplyMM(modelMatrix, 0, gunRootMatrix, 0, partMatrix, 0)
+            Matrix.multiplyMM(modelMatrix, 0, rootMatrix, 0, partMatrix, 0)
             Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, modelMatrix, 0)
             GLES20.glUniformMatrix4fv(modelUniform, 1, false, modelMatrix, 0)
             GLES20.glUniformMatrix4fv(mvUniform, 1, false, modelMatrix, 0)
@@ -637,7 +705,7 @@ class Combat3DRenderer {
             Matrix.rotateM(partMatrix, 0, spinAngle * 7f, 0f, 0f, 1f)
             val fScale = 0.092f * wid
             Matrix.scaleM(partMatrix, 0, fScale, fScale, fScale * 1.45f)
-            Matrix.multiplyMM(modelMatrix, 0, gunRootMatrix, 0, partMatrix, 0)
+            Matrix.multiplyMM(modelMatrix, 0, rootMatrix, 0, partMatrix, 0)
             Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, modelMatrix, 0)
             GLES20.glUniformMatrix4fv(modelUniform, 1, false, modelMatrix, 0)
             GLES20.glUniformMatrix4fv(mvUniform, 1, false, modelMatrix, 0)
@@ -660,7 +728,7 @@ class Combat3DRenderer {
         Matrix.setIdentityM(partMatrix, 0)
         Matrix.translateM(partMatrix, 0, tx, ty, tz)
         Matrix.scaleM(partMatrix, 0, sx, sy, sz)
-        Matrix.multiplyMM(modelMatrix, 0, gunRootMatrix, 0, partMatrix, 0)
+        Matrix.multiplyMM(modelMatrix, 0, rootMatrix, 0, partMatrix, 0)
         Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, modelMatrix, 0)
         GLES20.glUniformMatrix4fv(modelUniform, 1, false, modelMatrix, 0)
         GLES20.glUniformMatrix4fv(mvUniform, 1, false, modelMatrix, 0)

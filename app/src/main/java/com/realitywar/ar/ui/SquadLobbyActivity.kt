@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -37,12 +38,15 @@ import com.realitywar.ar.ui.cyber.CyberPalette
 import com.realitywar.ar.ui.cyber.CyberPanelDrawable
 import com.realitywar.ar.ui.cyber.CyberWidgets
 import java.net.URI
+import kotlin.random.Random
 
 class SquadLobbyActivity : AppCompatActivity() {
 
     private var selectedMode = GameMode.SQUAD_TEAM_3V3
     private var selectedTeam = TeamSide.BLUE
-    private var activeTab = "CREATE" // "CREATE" or "JOIN"
+    private var activeTab = "CREATE"
+    private var remoteArenaMode = false
+    private var cloudOnlineMode = false
     private var activeRoomCode = ""
     private var discoveredRooms: List<DiscoveredLanRoom> = emptyList()
     private var launchedIntoArena = false
@@ -54,12 +58,18 @@ class SquadLobbyActivity : AppCompatActivity() {
 
     private lateinit var modeTeamBtn: TextView
     private lateinit var modeFfaBtn: TextView
+    private lateinit var netLanBtn: TextView
+    private lateinit var netCloudBtn: TextView
+    private lateinit var spatialSameBtn: TextView
+    private lateinit var spatialRemoteBtn: TextView
+    private lateinit var cloudUrlInput: EditText
+    private lateinit var hotspotGuardBox: LinearLayout
+
     private lateinit var teamBlueBtn: TextView
     private lateinit var teamRedBtn: TextView
 
     private lateinit var bigCodeCard: LinearLayout
     private lateinit var bigCodeText: TextView
-    private lateinit var hostHintText: TextView
 
     private lateinit var joinCodeInput: EditText
     private lateinit var nearbyRoomsBox: LinearLayout
@@ -74,27 +84,30 @@ class SquadLobbyActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         enableFullscreen()
 
+        val sp = getSharedPreferences("rw_mp_v6", Context.MODE_PRIVATE)
+        val savedCloudUrl = sp.getString("cloud_url", "") ?: ""
+
         val rootFrame = FrameLayout(this)
         rootFrame.addView(CyberMatrixBackgroundView(this))
 
         val mainCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 14, 28, 14)
+            setPadding(26, 12, 26, 12)
         }
 
         // Top Bar
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(18, 8, 18, 8)
+            setPadding(16, 8, 16, 8)
             background = CyberPanelDrawable(CyberPalette.GLASS_DARK, CyberPalette.NEON_CYAN, 14f, 2f)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = 12
+                bottomMargin = 10
             }
         }
         topBar.addView(TextView(this).apply {
-            text = "SQUAD MULTIPLAYER  //  2-6 PLAYERS  //  500 HP"
-            textSize = 15.5f
+            text = "SQUAD COMMAND  //  2-6 PLAYERS  //  30Hz LAG-COMP"
+            textSize = 14.5f
             typeface = Typeface.MONOSPACE
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(CyberPalette.NEON_GREEN)
@@ -114,184 +127,207 @@ class SquadLobbyActivity : AppCompatActivity() {
         )
         mainCol.addView(topBar)
 
-        // Two-Column Body
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
-        // === LEFT PANEL: CLEAN CREATE ROOM vs JOIN ROOM TABS ===
+        // === LEFT PANEL ===
         val leftScroll = ScrollView(this).apply {
             isFillViewport = true
             background = CyberPanelDrawable(CyberPalette.GLASS_PANEL, CyberPalette.NEON_CYAN, 20f, 2.2f)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.1f).apply {
-                rightMargin = 16
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.15f).apply {
+                rightMargin = 14
             }
         }
         val leftCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(20, 16, 20, 16)
+            setPadding(18, 14, 18, 14)
         }
 
+        // Row 1: CREATE vs JOIN Tabs
         val tabRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = 14
-            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 }
         }
-        tabCreateBtn = CyberWidgets.createChipButton(this, "1. CREATE ROOM (HOST)", CyberPalette.NEON_GREEN, filled = true) {
-            activeTab = "CREATE"
-            refreshUi()
-        }
-        tabJoinBtn = CyberWidgets.createChipButton(this, "2. JOIN ROOM (CODE)", CyberPalette.NEON_CYAN, filled = false) {
-            activeTab = "JOIN"
-            refreshUi()
-        }
+        tabCreateBtn = CyberWidgets.createChipButton(this, "1. CREATE ROOM", CyberPalette.NEON_GREEN, true) { activeTab = "CREATE"; refreshUi() }
+        tabJoinBtn = CyberWidgets.createChipButton(this, "2. JOIN ROOM", CyberPalette.NEON_CYAN, false) { activeTab = "JOIN"; refreshUi() }
         tabRow.addView(tabCreateBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 })
         tabRow.addView(tabJoinBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         leftCol.addView(tabRow)
 
-        // --- CREATE ROOM PANE ---
-        createPane = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // Row 2: Network Mode (WIFI/HOTSPOT LAN vs 4G/5G CLOUD)
+        val netRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 }
+        }
+        netLanBtn = CyberWidgets.createChipButton(this, "HOTSPOT / WIFI (₹0)", CyberPalette.NEON_GREEN, true) {
+            cloudOnlineMode = false
+            refreshUi()
+        }
+        netCloudBtn = CyberWidgets.createChipButton(this, "4G/5G ONLINE SERVER", CyberPalette.NEON_GOLD, false) {
+            cloudOnlineMode = true
+            remoteArenaMode = true
+            MultiplayerSessionHolder.isRemoteArenaMode = true
+            refreshUi()
+        }
+        netRow.addView(netLanBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 })
+        netRow.addView(netCloudBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        leftCol.addView(netRow)
 
+        // Row 3: Spatial Mode (SAME-ROOM 2-POINT AR vs REMOTE ARENA)
+        val spatialRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 }
+        }
+        spatialSameBtn = CyberWidgets.createChipButton(this, "SAME-ROOM (2-PT AR)", CyberPalette.NEON_CYAN, true) {
+            remoteArenaMode = false
+            MultiplayerSessionHolder.isRemoteArenaMode = false
+            refreshUi()
+        }
+        spatialRemoteBtn = CyberWidgets.createChipButton(this, "REMOTE HOMES ARENA", CyberPalette.NEON_CYAN, false) {
+            remoteArenaMode = true
+            MultiplayerSessionHolder.isRemoteArenaMode = true
+            refreshUi()
+        }
+        spatialRow.addView(spatialSameBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 })
+        spatialRow.addView(spatialRemoteBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        leftCol.addView(spatialRow)
+
+        // Optional Cloud URL Field (shown only when 4G/5G Online is selected)
+        cloudUrlInput = EditText(this).apply {
+            setText(savedCloudUrl)
+            hint = "Paste Render.com wss://your-app.onrender.com"
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(CyberPalette.NEON_GOLD)
+            setHintTextColor(CyberPalette.TEXT_MUTED)
+            setPadding(14, 8, 14, 8)
+            background = CyberPanelDrawable(Color.parseColor("#CC04101C"), CyberPalette.NEON_GOLD, 10f, 1.8f, false)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 }
+        }
+        leftCol.addView(cloudUrlInput)
+
+        // Smart Hotspot Guard Warning Box
+        hotspotGuardBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(12, 8, 12, 8)
+            background = CyberPanelDrawable(Color.parseColor("#CC2A0A10"), CyberPalette.NEON_RED, 10f, 2f, false)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 }
+        }
+        hotspotGuardBox.addView(TextView(this).apply {
+            text = "WIFI/HOTSPOT OFF! Turn ON Hotspot for friends:"
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextColor(CyberPalette.NEON_GOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        hotspotGuardBox.addView(CyberWidgets.createChipButton(this, "OPEN SETTINGS", CyberPalette.NEON_RED, true) {
+            try { startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) } catch (_: Throwable) { }
+        })
+        leftCol.addView(hotspotGuardBox)
+
+        // --- CREATE PANE ---
+        createPane = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = 10
-            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 }
         }
-        modeTeamBtn = CyberWidgets.createChipButton(this, "TEAM BATTLE (3v3)", CyberPalette.NEON_CYAN, filled = true) {
-            selectedMode = GameMode.SQUAD_TEAM_3V3
-            refreshUi()
-        }
-        modeFfaBtn = CyberWidgets.createChipButton(this, "FREE FOR ALL (INDIVIDUAL)", CyberPalette.NEON_CYAN, filled = false) {
-            selectedMode = GameMode.SQUAD_FFA
-            refreshUi()
-        }
+        modeTeamBtn = CyberWidgets.createChipButton(this, "TEAM BATTLE (3v3)", CyberPalette.NEON_CYAN, true) { selectedMode = GameMode.SQUAD_TEAM_3V3; refreshUi() }
+        modeFfaBtn = CyberWidgets.createChipButton(this, "FREE FOR ALL (FFA)", CyberPalette.NEON_CYAN, false) { selectedMode = GameMode.SQUAD_FFA; refreshUi() }
         modeRow.addView(modeTeamBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 })
         modeRow.addView(modeFfaBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         createPane.addView(modeRow)
 
-        val createNowBtn = CyberWidgets.createChipButton(this, "GENERATE ROOM CODE & HOST", CyberPalette.NEON_GREEN, filled = true) {
+        val createBtn = CyberWidgets.createChipButton(this, "GENERATE ROOM CODE & HOST", CyberPalette.NEON_GREEN, true) {
             hostNewRoom()
         }
-        createPane.addView(createNowBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = 12
-        })
+        createPane.addView(createBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 10 })
 
-        // Giant Shareable Room Code Card (Visible once hosting)
         bigCodeCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(16, 14, 16, 14)
-            background = CyberPanelDrawable(Color.parseColor("#CC042014"), CyberPalette.NEON_GREEN, 16f, 2.5f)
+            setPadding(14, 10, 14, 10)
+            background = CyberPanelDrawable(Color.parseColor("#CC042014"), CyberPalette.NEON_GREEN, 14f, 2.2f)
             visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 }
         }
         bigCodeCard.addView(TextView(this).apply {
             text = "SHARE THIS ROOM CODE WITH FRIENDS:"
-            textSize = 10.5f
+            textSize = 10f
             typeface = Typeface.MONOSPACE
             setTextColor(CyberPalette.NEON_GREEN)
         })
         bigCodeText = TextView(this).apply {
             text = "------"
-            textSize = 30f
+            textSize = 28f
             typeface = Typeface.MONOSPACE
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(CyberPalette.NEON_GOLD)
-            letterSpacing = 0.25f
-            setPadding(0, 4, 0, 8)
+            letterSpacing = 0.24f
+            setPadding(0, 2, 0, 6)
         }
         val shareRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val copyBtn = CyberWidgets.createChipButton(this, "COPY CODE", CyberPalette.NEON_CYAN) {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("RealityWarRoom", activeRoomCode))
-            Toast.makeText(this, "Room Code $activeRoomCode copied!", Toast.LENGTH_SHORT).show()
-        }
-        val shareBtn = CyberWidgets.createChipButton(this, "SHARE WHATSAPP", CyberPalette.NEON_GREEN) {
+        shareRow.addView(CyberWidgets.createChipButton(this, "COPY CODE", CyberPalette.NEON_CYAN) {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                .setPrimaryClip(ClipData.newPlainText("RealityWarRoom", activeRoomCode))
+            Toast.makeText(this, "Code $activeRoomCode copied!", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 })
+        shareRow.addView(CyberWidgets.createChipButton(this, "SHARE WHATSAPP", CyberPalette.NEON_GREEN) {
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(
                     Intent.EXTRA_TEXT,
-                    "Join my Reality War AR Squad!\nMode: ${selectedMode.label}\nRoom Code: $activeRoomCode\n(Connect to same Wi-Fi/Hotspot & enter this code in JOIN ROOM)"
+                    "Join my Reality War AR Squad!\nMode: ${selectedMode.label}\nRoom Code: $activeRoomCode"
                 )
             }
             startActivity(Intent.createChooser(shareIntent, "Share Room Code"))
-        }
-        shareRow.addView(copyBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 })
-        shareRow.addView(shareBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         bigCodeCard.addView(bigCodeText)
         bigCodeCard.addView(shareRow)
-        createPane.addView(bigCodeCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = 10
-        })
-
-        hostHintText = TextView(this).apply {
-            text = "TIP: Turn ON Mobile Hotspot (or same Wi-Fi) -> Tap GENERATE ROOM CODE -> Share code with 1-5 friends!"
-            textSize = 10.5f
-            typeface = Typeface.MONOSPACE
-            setTextColor(CyberPalette.TEXT_DIM)
-        }
-        createPane.addView(hostHintText)
+        createPane.addView(bigCodeCard)
         leftCol.addView(createPane)
 
-        // --- JOIN ROOM PANE ---
-        joinPane = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-        joinPane.addView(TextView(this).apply {
-            text = "ENTER HOST'S ROOM CODE:"
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            setTextColor(CyberPalette.NEON_CYAN)
-            setPadding(0, 0, 0, 6)
-        })
+        // --- JOIN PANE ---
+        joinPane = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         val joinInputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = 12
-            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 10 }
         }
         joinCodeInput = EditText(this).apply {
-            hint = "e.g. H4K9M2"
-            textSize = 20f
+            hint = "ENTER CODE"
+            textSize = 19f
             typeface = Typeface.MONOSPACE
             setTextColor(CyberPalette.NEON_GOLD)
             setHintTextColor(CyberPalette.TEXT_MUTED)
             gravity = Gravity.CENTER
             inputType = InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-            setPadding(16, 12, 16, 12)
+            setPadding(12, 10, 12, 10)
             background = CyberPanelDrawable(Color.parseColor("#CC04101C"), CyberPalette.NEON_GOLD, 12f, 2f, false)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.25f).apply { rightMargin = 8 }
         }
-        val joinNowBtn = CyberWidgets.createChipButton(this, "JOIN ROOM", CyberPalette.NEON_GREEN, filled = true) {
-            joinByRoomCode(joinCodeInput.text.toString())
-        }
         joinInputRow.addView(joinCodeInput)
-        joinInputRow.addView(joinNowBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.85f))
+        joinInputRow.addView(CyberWidgets.createChipButton(this, "JOIN ROOM", CyberPalette.NEON_GREEN, true) {
+            joinByRoomCode(joinCodeInput.text.toString())
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.85f))
         joinPane.addView(joinInputRow)
 
         joinPane.addView(TextView(this).apply {
-            text = "OR TAP A NEARBY AUTO-DETECTED ROOM:"
-            textSize = 10.5f
+            text = "NEARBY AUTO-DETECTED WIFI/HOTSPOT ROOMS:"
+            textSize = 10f
             typeface = Typeface.MONOSPACE
             setTextColor(CyberPalette.TEXT_DIM)
-            setPadding(0, 2, 0, 6)
+            setPadding(0, 0, 0, 5)
         })
         nearbyRoomsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         joinPane.addView(nearbyRoomsBox)
         leftCol.addView(joinPane)
 
-        // Divider + Offline Bots Quick Launch
-        leftCol.addView(TextView(this).apply {
-            text = "\nNO FRIENDS AROUND RIGHT NOW?"
-            textSize = 10f
-            typeface = Typeface.MONOSPACE
-            setTextColor(CyberPalette.TEXT_MUTED)
-            setPadding(0, 4, 0, 6)
-        })
-        val botsBtn = CyberWidgets.createChipButton(this, "PLAY WITH 5 AI SQUAD BOTS (OFFLINE 3v3 / FFA)", CyberPalette.TEXT_DIM) {
+        // Offline Squad Bots Fallback
+        val botsBtn = CyberWidgets.createChipButton(this, "PLAY OFFLINE SQUAD BOTS (6P)", CyberPalette.TEXT_DIM) {
             MultiplayerSessionHolder.stopAll()
             val p = PlayerProfileStore.loadProfile(this)
             startActivity(Intent(this, ArCombatActivity::class.java).apply {
@@ -303,37 +339,34 @@ class SquadLobbyActivity : AppCompatActivity() {
                 putExtra("ROOM_CODE", "BOTS")
             })
         }
-        leftCol.addView(botsBtn)
+        leftCol.addView(botsBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 8 })
         leftScroll.addView(leftCol)
 
-        // === RIGHT PANEL: LIVE SQUAD ROSTER + TEAM PICKER + START ===
+        // === RIGHT PANEL: LIVE ROSTER + TEAM PICKER + START ===
         val rightCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(20, 16, 20, 16)
+            setPadding(18, 14, 18, 14)
             background = CyberPanelDrawable(CyberPalette.GLASS_PANEL, CyberPalette.NEON_GREEN, 20f, 2.2f)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.95f)
         }
 
         statusLine = TextView(this).apply {
-            textSize = 11.5f
+            textSize = 11f
             typeface = Typeface.MONOSPACE
             setTextColor(CyberPalette.NEON_GREEN)
             setPadding(0, 0, 0, 8)
         }
 
-        // Team Switch Row (visible for Team 3v3)
         val teamRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = 10
-            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 }
         }
-        teamBlueBtn = CyberWidgets.createChipButton(this, "TEAM ALPHA BLUE", CyberPalette.NEON_CYAN, filled = true) {
+        teamBlueBtn = CyberWidgets.createChipButton(this, "ALPHA BLUE", CyberPalette.NEON_CYAN, true) {
             selectedTeam = TeamSide.BLUE
             MultiplayerSessionHolder.client?.sendTeamSwitch(TeamSide.BLUE)
             refreshUi()
         }
-        teamRedBtn = CyberWidgets.createChipButton(this, "TEAM OMEGA RED", CyberPalette.NEON_RED, filled = false) {
+        teamRedBtn = CyberWidgets.createChipButton(this, "OMEGA RED", CyberPalette.NEON_RED, false) {
             selectedTeam = TeamSide.RED
             MultiplayerSessionHolder.client?.sendTeamSwitch(TeamSide.RED)
             refreshUi()
@@ -345,30 +378,25 @@ class SquadLobbyActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         rosterText = TextView(this).apply {
-            textSize = 12f
+            textSize = 11.5f
             typeface = Typeface.MONOSPACE
             setTextColor(CyberPalette.TEXT_PRIMARY)
-            text = "// WAITING FOR ROOM...\n\n• Host taps 'GENERATE ROOM CODE'\n• Friends enter that code in 'JOIN ROOM'\n• Supports 2 to 6 real phones (Team 3v3 or FFA)"
+            text = "// READY FOR SQUAD DEPLOYMENT\n\n• 2-Point AR Sync fixes 180° flip\n• Server-side Lag Compensation\n• Headshots (1.5x) & Blood VFX\n• Auto-Reconnect + 1-Tap Rematch"
         }
         rosterScroll.addView(rosterText)
 
         startMatchBtn = CyberWidgets.createChipButton(this, "CREATE OR JOIN A ROOM TO START", CyberPalette.TEXT_MUTED) {
             val server = MultiplayerSessionHolder.hostServer
             val client = MultiplayerSessionHolder.client
-            if (server != null) {
-                server.startHostMatch()
-            } else if (client != null && client.isHost) {
-                client.sendStartMatch()
-            }
+            if (server != null) server.startHostMatch()
+            else if (client != null && client.isHost) client.sendStartMatch()
         }
         startMatchBtn.isEnabled = false
 
         rightCol.addView(statusLine)
         rightCol.addView(teamRow)
         rightCol.addView(rosterScroll)
-        rightCol.addView(startMatchBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = 10
-        })
+        rightCol.addView(startMatchBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 8 })
 
         body.addView(leftScroll)
         body.addView(rightCol)
@@ -382,16 +410,30 @@ class SquadLobbyActivity : AppCompatActivity() {
 
     private fun hostNewRoom() {
         MultiplayerSessionHolder.stopAll()
-        MultiplayerSessionHolder.isRemoteArenaMode = false
+        MultiplayerSessionHolder.isRemoteArenaMode = remoteArenaMode
+
+        if (cloudOnlineMode) {
+            val url = normalizeCloudUrl(cloudUrlInput.text.toString())
+            if (url == null) {
+                Toast.makeText(this, "Paste your Render.com wss:// server URL first!", Toast.LENGTH_LONG).show()
+                return
+            }
+            getSharedPreferences("rw_mp_v6", Context.MODE_PRIVATE).edit().putString("cloud_url", url).apply()
+            val code = "C" + Random.nextInt(10000, 99999).toString()
+            activeRoomCode = code
+            bigCodeText.text = code
+            bigCodeCard.visibility = View.VISIBLE
+            connectClient(url, code)
+            return
+        }
 
         val lanIp = NetUtils.getLocalIpv4Address()
         if (lanIp == "127.0.0.1") {
-            Toast.makeText(
-                this,
-                "Please turn ON Mobile Hotspot or connect to Wi-Fi first so friends can join!",
-                Toast.LENGTH_LONG
-            ).show()
+            hotspotGuardBox.visibility = View.VISIBLE
+            Toast.makeText(this, "Turn ON Mobile Hotspot or Wi-Fi first so friends can connect!", Toast.LENGTH_LONG).show()
+            return
         }
+        hotspotGuardBox.visibility = View.GONE
 
         val code = RoomCodeCodec.encodeLanIpToRoomCode(lanIp)
         activeRoomCode = code
@@ -413,16 +455,11 @@ class SquadLobbyActivity : AppCompatActivity() {
 
             bigCodeText.text = code
             bigCodeCard.visibility = View.VISIBLE
-            statusLine.text = if (lanIp == "127.0.0.1") {
-                "LOCAL TEST HOST [$code] - TURN ON HOTSPOT FOR FRIENDS"
-            } else {
-                "HOST ONLINE  |  CODE: $code  |  LAN READY"
-            }
+            statusLine.text = "HOST ONLINE [$code] @ $lanIp"
             statusLine.setTextColor(CyberPalette.NEON_GREEN)
 
-            // Connect host phone to its own embedded server after socket binds
             Thread {
-                Thread.sleep(380L)
+                Thread.sleep(360L)
                 runOnUiThread { connectClient("ws://127.0.0.1:${NetUtils.DEFAULT_WS_PORT}", code) }
             }.start()
         } catch (e: Exception) {
@@ -433,29 +470,49 @@ class SquadLobbyActivity : AppCompatActivity() {
     private fun joinByRoomCode(rawInput: String) {
         val clean = rawInput.trim().uppercase().replace("-", "").replace(" ", "")
         if (clean.isEmpty()) {
-            Toast.makeText(this, "Enter the Host's Room Code first!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Enter Host's Room Code first!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        MultiplayerSessionHolder.isRemoteArenaMode = remoteArenaMode
+
+        if (cloudOnlineMode) {
+            val url = normalizeCloudUrl(cloudUrlInput.text.toString())
+            if (url == null) {
+                Toast.makeText(this, "Enter the Cloud Server wss:// URL first!", Toast.LENGTH_LONG).show()
+                return
+            }
+            getSharedPreferences("rw_mp_v6", Context.MODE_PRIVATE).edit().putString("cloud_url", url).apply()
+            connectClient(url, clean)
             return
         }
 
-        // Allow direct wss:// cloud URL if someone pastes a Render.com link
         if (rawInput.trim().startsWith("ws://") || rawInput.trim().startsWith("wss://")) {
             connectClient(rawInput.trim(), "CLOUD")
             return
         }
 
-        // 1. Check if UDP auto-discovery already saw this exact room code
         val discovered = discoveredRooms.find { it.roomCode.equals(clean, ignoreCase = true) }
         if (discovered != null) {
             connectClient("ws://${discovered.hostIp}:${discovered.port}", discovered.roomCode)
             return
         }
 
-        // 2. Decode Host LAN IP directly from the 6-character Room Code!
         val decodedIp = RoomCodeCodec.decodeRoomCodeToLanIp(clean)
         if (decodedIp != null) {
             connectClient("ws://$decodedIp:${NetUtils.DEFAULT_WS_PORT}", clean)
         } else {
-            Toast.makeText(this, "Invalid Room Code! Ask Host to tap 'GENERATE ROOM CODE'.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Invalid Room Code! Check code or switch to 4G/5G Online mode.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun normalizeCloudUrl(raw: String): String? {
+        val s = raw.trim()
+        if (s.isEmpty()) return null
+        return when {
+            s.startsWith("wss://") || s.startsWith("ws://") -> s
+            s.startsWith("https://") -> "wss://" + s.removePrefix("https://")
+            s.startsWith("http://") -> "ws://" + s.removePrefix("http://")
+            else -> "wss://$s"
         }
     }
 
@@ -463,27 +520,24 @@ class SquadLobbyActivity : AppCompatActivity() {
         try {
             MultiplayerSessionHolder.client?.shutdownCleanly()
             val profile = PlayerProfileStore.loadProfile(this)
-            val client = MultiplayerClient(URI(wsUrl), profile.callsign, code, selectedTeam)
+            MultiplayerSessionHolder.saveConnectionParams(wsUrl, profile.callsign, code, selectedTeam)
 
+            val client = MultiplayerClient(URI(wsUrl), profile.callsign, code, selectedTeam)
             client.onStatusChanged = { st ->
                 runOnUiThread {
-                    statusLine.text = "NET: $st  |  ROOM [$code]"
+                    statusLine.text = "NET: $st | ROOM [$code]"
                     statusLine.setTextColor(if (st == "CONNECTED") CyberPalette.NEON_GREEN else CyberPalette.NEON_RED)
                 }
             }
-            client.onLobbyUpdated = { snap ->
-                runOnUiThread { renderLobbySnapshot(snap) }
-            }
-            client.onMatchStarted = { mode ->
-                runOnUiThread { launchLiveArena(mode, code) }
-            }
+            client.onLobbyUpdated = { snap -> runOnUiThread { renderLobbySnapshot(snap) } }
+            client.onMatchStarted = { mode -> runOnUiThread { launchLiveArena(mode, code) } }
 
             MultiplayerSessionHolder.client = client
             client.connect()
             statusLine.text = "CONNECTING TO ROOM [$code]..."
             statusLine.setTextColor(CyberPalette.NEON_GOLD)
         } catch (e: Exception) {
-            Toast.makeText(this, "Join failed: ${e.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Connection failed: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -491,34 +545,33 @@ class SquadLobbyActivity : AppCompatActivity() {
         val client = MultiplayerSessionHolder.client
         val isHosting = MultiplayerSessionHolder.hostServer != null
         statusLine.text = if (isHosting) {
-            "HOSTING ROOM [${snap.roomCode}]  |  ${snap.players.size}/6 AGENTS READY"
+            "HOSTING [${snap.roomCode}] | ${snap.players.size}/6 READY"
         } else {
-            "JOINED ROOM [${snap.roomCode}]  |  ${snap.players.size}/6  |  ${client?.pingMs ?: 0}ms"
+            "JOINED [${snap.roomCode}] | ${snap.players.size}/6 | ${client?.pingMs ?: 0}ms"
         }
         statusLine.setTextColor(CyberPalette.NEON_GREEN)
 
         rosterText.text = buildString {
-            appendLine("// ROOM CODE: ${snap.roomCode}  (${snap.mode.label})")
-            appendLine("-----------------------------------------")
+            appendLine("// ROOM: ${snap.roomCode} (${snap.mode.label})")
+            appendLine("---------------------------------------")
             for ((idx, p) in snap.players.withIndex()) {
                 val hostTag = if (p.id == snap.hostId) " [HOST]" else ""
                 val teamTag = if (snap.mode == GameMode.SQUAD_TEAM_3V3) " [${p.team.name}]" else " [FFA]"
-                appendLine("0${idx + 1}. ${p.name}$teamTag$hostTag  -  500 HP")
+                appendLine("0${idx + 1}. ${p.name}$teamTag$hostTag - 500 HP")
             }
-            appendLine("-----------------------------------------")
-            appendLine("READY: Point at shared floor spot & tap")
-            appendLine("CALIBRATE AR once inside the Arena!")
+            appendLine("---------------------------------------")
+            appendLine(if (remoteArenaMode) "AR MODE: REMOTE CIRCLE ARENA" else "AR MODE: SAME-ROOM 2-POINT SYNC")
         }
 
         val canStart = isHosting || (client?.isHost == true)
         if (canStart) {
             startMatchBtn.isEnabled = true
-            startMatchBtn.text = "DEPLOY SQUAD TO ARENA (${snap.players.size}P)"
+            startMatchBtn.text = "DEPLOY SQUAD (${snap.players.size}P)"
             startMatchBtn.setTextColor(Color.parseColor("#02080E"))
             startMatchBtn.background = CyberPanelDrawable(CyberPalette.NEON_GREEN, CyberPalette.NEON_GREEN, 14f, 2f, false)
         } else {
             startMatchBtn.isEnabled = false
-            startMatchBtn.text = "LOCKED IN - WAITING FOR HOST TO START..."
+            startMatchBtn.text = "WAITING FOR HOST TO START..."
             startMatchBtn.setTextColor(CyberPalette.NEON_CYAN)
             startMatchBtn.background = CyberPanelDrawable(CyberPalette.GLASS_DARK, CyberPalette.NEON_CYAN, 14f, 2f, false)
         }
@@ -526,7 +579,7 @@ class SquadLobbyActivity : AppCompatActivity() {
 
     private fun startLanDiscovery() {
         lanScanner?.stop()
-        lanScanner = LanRoomScanner { rooms ->
+        lanScanner = LanRoomScanner(this) { rooms ->
             discoveredRooms = rooms
             runOnUiThread { renderNearbyRooms(rooms) }
         }.also { it.start() }
@@ -536,8 +589,8 @@ class SquadLobbyActivity : AppCompatActivity() {
         nearbyRoomsBox.removeAllViews()
         if (rooms.isEmpty()) {
             nearbyRoomsBox.addView(TextView(this).apply {
-                text = "Scanning Wi-Fi/Hotspot... (Or type Host's 6-char code above!)"
-                textSize = 10.5f
+                text = "Scanning Wi-Fi/Hotspot... (Or type Host's code above!)"
+                textSize = 10f
                 typeface = Typeface.MONOSPACE
                 setTextColor(CyberPalette.TEXT_MUTED)
             })
@@ -552,9 +605,7 @@ class SquadLobbyActivity : AppCompatActivity() {
                 joinCodeInput.setText(r.roomCode)
                 connectClient("ws://${r.hostIp}:${r.port}", r.roomCode)
             }
-            nearbyRoomsBox.addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = 6
-            })
+            nearbyRoomsBox.addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 6 })
         }
     }
 
@@ -576,9 +627,15 @@ class SquadLobbyActivity : AppCompatActivity() {
         val isCreate = activeTab == "CREATE"
         createPane.visibility = if (isCreate) View.VISIBLE else View.GONE
         joinPane.visibility = if (!isCreate) View.VISIBLE else View.GONE
-
         styleTab(tabCreateBtn, isCreate, CyberPalette.NEON_GREEN)
         styleTab(tabJoinBtn, !isCreate, CyberPalette.NEON_CYAN)
+
+        styleTab(netLanBtn, !cloudOnlineMode, CyberPalette.NEON_GREEN)
+        styleTab(netCloudBtn, cloudOnlineMode, CyberPalette.NEON_GOLD)
+        cloudUrlInput.visibility = if (cloudOnlineMode) View.VISIBLE else View.GONE
+
+        styleTab(spatialSameBtn, !remoteArenaMode, CyberPalette.NEON_CYAN)
+        styleTab(spatialRemoteBtn, remoteArenaMode, CyberPalette.NEON_CYAN)
 
         val isTeam = selectedMode == GameMode.SQUAD_TEAM_3V3
         styleTab(modeTeamBtn, isTeam, CyberPalette.NEON_CYAN)
@@ -591,14 +648,15 @@ class SquadLobbyActivity : AppCompatActivity() {
         styleTab(teamBlueBtn, selectedTeam == TeamSide.BLUE, CyberPalette.NEON_CYAN)
         styleTab(teamRedBtn, selectedTeam == TeamSide.RED, CyberPalette.NEON_RED)
 
+        val lanOk = NetUtils.hasLanWifiOrHotspot()
+        hotspotGuardBox.visibility = if (!cloudOnlineMode && !lanOk) View.VISIBLE else View.GONE
         if (MultiplayerSessionHolder.client == null && MultiplayerSessionHolder.hostServer == null) {
-            val lanOk = NetUtils.hasLanWifiOrHotspot()
-            statusLine.text = if (lanOk) {
-                "WIFI / HOTSPOT READY  //  SELECT CREATE OR JOIN"
-            } else {
-                "CONNECT WIFI OR TURN ON HOTSPOT TO PLAY WITH FRIENDS"
+            statusLine.text = when {
+                cloudOnlineMode -> "4G/5G CLOUD MODE // PASTE SERVER URL & CODE"
+                lanOk -> "WIFI / HOTSPOT READY (${NetUtils.getLocalIpv4Address()})"
+                else -> "TURN ON HOTSPOT OR WIFI FOR LAN SQUAD"
             }
-            statusLine.setTextColor(if (lanOk) CyberPalette.NEON_GREEN else CyberPalette.NEON_GOLD)
+            statusLine.setTextColor(if (lanOk || cloudOnlineMode) CyberPalette.NEON_GREEN else CyberPalette.NEON_GOLD)
         }
     }
 
@@ -607,7 +665,7 @@ class SquadLobbyActivity : AppCompatActivity() {
         tv.background = CyberPanelDrawable(
             fillColor = if (active) color else Color.parseColor("#CC071522"),
             borderColor = color,
-            cutSizePx = 12f,
+            cutSizePx = 11f,
             strokePx = 2f,
             accentCorners = false
         )

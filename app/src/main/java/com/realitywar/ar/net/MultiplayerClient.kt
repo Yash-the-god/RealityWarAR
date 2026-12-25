@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MultiplayerClient(
     serverUri: URI,
@@ -31,7 +32,7 @@ class MultiplayerClient(
         private set
     @Volatile var isConnected: Boolean = false
         private set
-    @Volatile var pingMs: Int = 0
+    @Volatile var pingMs: Int = 18
         private set
     @Volatile var lastError: String = ""
         private set
@@ -49,12 +50,15 @@ class MultiplayerClient(
     var onMatchStarted: ((GameMode) -> Unit)? = null
     var onLocalDamaged: ((String, Int, Int) -> Unit)? = null
     var onLocalHitConfirm: ((Boolean) -> Unit)? = null
+    var onLocalHitDetail: ((dmg: Int, isHeadshot: Boolean, isKill: Boolean, hitPosShared: Vec3) -> Unit)? = null
     var onStatusChanged: ((String) -> Unit)? = null
+    var onUnexpectedDisconnect: (() -> Unit)? = null
 
+    private val manuallyClosed = AtomicBoolean(false)
     private val pingExec: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
 
     init {
-        connectionLostTimeout = 15
+        connectionLostTimeout = 12
     }
 
     override fun onOpen(handshakedata: ServerHandshake) {
@@ -84,9 +88,7 @@ class MultiplayerClient(
                 "WELCOME" -> {
                     localPlayerId = obj.optString("playerId")
                     localSlotIndex = obj.optInt("slotIndex", 0)
-                    localTeam = try {
-                        TeamSide.valueOf(obj.optString("team"))
-                    } catch (_: Exception) { desiredTeam }
+                    localTeam = try { TeamSide.valueOf(obj.optString("team")) } catch (_: Exception) { desiredTeam }
                     isHost = obj.optBoolean("isHost", false)
                     if (obj.optBoolean("started", false)) {
                         val m = try { GameMode.valueOf(obj.optString("mode")) } catch (_: Exception) { GameMode.SQUAD_TEAM_3V3 }
@@ -107,12 +109,8 @@ class MultiplayerClient(
                         obj.optInt("hp", 500)
                     )
                 }
-                "FEED" -> {
-                    lastFeedMsg = obj.optString("msg", "")
-                }
-                "MATCH_END" -> {
-                    matchEndSummary = obj.optString("summary", "MATCH COMPLETE")
-                }
+                "FEED" -> lastFeedMsg = obj.optString("msg", "")
+                "MATCH_END" -> matchEndSummary = obj.optString("summary", "MATCH COMPLETE")
                 "PONG" -> {
                     val sent = obj.optLong("t", 0L)
                     if (sent > 0L) {
@@ -121,6 +119,7 @@ class MultiplayerClient(
                 }
                 "ERROR" -> {
                     lastError = obj.optString("msg", "Connection rejected")
+                    manuallyClosed.set(true)
                     onStatusChanged?.invoke("ERROR: $lastError")
                 }
             }
@@ -128,6 +127,7 @@ class MultiplayerClient(
     }
 
     private fun handleStateSnapshot(obj: JSONObject) {
+        val nowMs = System.currentTimeMillis()
         val mode = try { GameMode.valueOf(obj.optString("mode")) } catch (_: Exception) { GameMode.SQUAD_TEAM_3V3 }
         val arr = obj.optJSONArray("players") ?: return
         val activeIds = HashSet<String>()
@@ -141,6 +141,11 @@ class MultiplayerClient(
                 p.optDouble("px", 0.0).toFloat(),
                 p.optDouble("py", 0.0).toFloat(),
                 p.optDouble("pz", 0.0).toFloat()
+            )
+            val vel = Vec3(
+                p.optDouble("vx", 0.0).toFloat(),
+                p.optDouble("vy", 0.0).toFloat(),
+                p.optDouble("vz", 0.0).toFloat()
             )
             val fwd = Vec3(
                 p.optDouble("fx", 0.0).toFloat(),
@@ -156,9 +161,12 @@ class MultiplayerClient(
                 existing.deaths = p.optInt("deaths", 0)
                 existing.score = p.optInt("score", 0)
                 existing.respawnSec = p.optDouble("respawn", 0.0).toFloat()
+                existing.spawnProtectSec = p.optDouble("prot", 0.0).toFloat()
                 existing.isCalibrated = p.optBoolean("cal", false)
                 existing.targetSharedPos = pos
-                existing.sharedForward = fwd
+                existing.sharedVelocity = vel
+                existing.targetSharedForward = fwd
+                existing.lastStateRecvMs = nowMs
                 existing.copy(team = team, weaponId = p.optString("weaponId", existing.weaponId))
             } else {
                 NetPlayerState(
@@ -173,15 +181,20 @@ class MultiplayerClient(
                     deaths = p.optInt("deaths", 0),
                     score = p.optInt("score", 0),
                     respawnSec = p.optDouble("respawn", 0.0).toFloat(),
+                    spawnProtectSec = p.optDouble("prot", 0.0).toFloat(),
                     isCalibrated = p.optBoolean("cal", false),
                     targetSharedPos = pos,
                     renderSharedPos = pos,
-                    sharedForward = fwd
+                    sharedVelocity = vel,
+                    targetSharedForward = fwd,
+                    renderSharedForward = fwd,
+                    lastStateRecvMs = nowMs
                 )
             }
             if (id == localPlayerId) {
                 localTeam = team
                 localSlotIndex = state.slotIndex
+                isHost = id == obj.optString("hostId", "")
             }
             remotePlayers[id] = state
             list.add(state)
@@ -192,6 +205,7 @@ class MultiplayerClient(
             roomCode = obj.optString("roomCode", roomCode),
             mode = mode,
             started = obj.optBoolean("started", false),
+            matchEnded = obj.optBoolean("ended", false),
             hostId = obj.optString("hostId", ""),
             players = list,
             blueScore = obj.optInt("blueScore", 0),
@@ -204,39 +218,40 @@ class MultiplayerClient(
 
     private fun handleLaserEvent(obj: JSONObject) {
         val shooterId = obj.optString("shooterId")
+        val victimId = obj.optString("victimId", "")
+        val victimName = obj.optString("victimName", "")
         val weapon = WeaponRepository.getById(obj.optString("weaponId"))
-        val start = Vec3(
-            obj.optDouble("sx", 0.0).toFloat(),
-            obj.optDouble("sy", 0.0).toFloat(),
-            obj.optDouble("sz", 0.0).toFloat()
-        )
-        val end = Vec3(
-            obj.optDouble("ex", 0.0).toFloat(),
-            obj.optDouble("ey", 0.0).toFloat(),
-            obj.optDouble("ez", 0.0).toFloat()
-        )
+        val start = Vec3(obj.optDouble("sx", 0.0).toFloat(), obj.optDouble("sy", 0.0).toFloat(), obj.optDouble("sz", 0.0).toFloat())
+        val end = Vec3(obj.optDouble("ex", 0.0).toFloat(), obj.optDouble("ey", 0.0).toFloat(), obj.optDouble("ez", 0.0).toFloat())
         val isHit = obj.optBoolean("isHit", false)
         val isKill = obj.optBoolean("isKill", false)
-        val victimId = obj.optString("victimId", "")
+        val isHeadshot = obj.optBoolean("headshot", false)
+        val dmg = obj.optInt("dmg", 0)
 
         if (isHit && victimId.isNotEmpty()) {
             remotePlayers[victimId]?.hitFlash = 1.0f
         }
         if (shooterId == localPlayerId && isHit) {
             onLocalHitConfirm?.invoke(isKill)
+            onLocalHitDetail?.invoke(dmg, isHeadshot, isKill, end)
         }
         if (shooterId != localPlayerId || isHit) {
             pendingLaserEvents.add(
                 NetLaserEvent(
+                    shooterId = shooterId,
+                    victimId = victimId,
+                    victimName = victimName,
                     startShared = start,
                     endShared = end,
                     weaponId = weapon.id,
                     r = weapon.primaryR,
                     g = weapon.primaryG,
                     b = weapon.primaryB,
-                    width = if (weapon.id == "chronos_rail") 14f else 9f,
+                    width = if (weapon.id == "chronos_rail") 15f else 9f,
                     isHit = isHit,
                     isKill = isKill,
+                    isHeadshot = isHeadshot,
+                    damageDealt = dmg,
                     hitPosShared = if (isHit) end else null
                 )
             )
@@ -271,6 +286,7 @@ class MultiplayerClient(
             put("my", muzzleShared.y.toDouble())
             put("mz", muzzleShared.z.toDouble())
             put("weaponId", weaponId)
+            put("pingMs", pingMs)
         })
     }
 
@@ -295,9 +311,17 @@ class MultiplayerClient(
         sendJson(JSONObject().apply { put("type", "START_MATCH") })
     }
 
+    fun sendRematch() {
+        if (!isOpen) return
+        sendJson(JSONObject().apply { put("type", "REMATCH") })
+    }
+
     override fun onClose(code: Int, reason: String, remote: Boolean) {
         isConnected = false
         onStatusChanged?.invoke("DISCONNECTED")
+        if (!manuallyClosed.get()) {
+            onUnexpectedDisconnect?.invoke()
+        }
     }
 
     override fun onError(ex: Exception) {
@@ -306,19 +330,18 @@ class MultiplayerClient(
     }
 
     private fun sendJson(obj: JSONObject) {
-        try {
-            if (isOpen) send(obj.toString())
-        } catch (_: Throwable) { }
+        try { if (isOpen) send(obj.toString()) } catch (_: Throwable) { }
     }
 
     fun shutdownCleanly() {
+        manuallyClosed.set(true)
         try { pingExec.shutdownNow() } catch (_: Throwable) { }
         try { close() } catch (_: Throwable) { }
     }
 }
 
 /**
- * Holds active Host/Client multiplayer session seamlessly across Lobby -> AR Combat transition.
+ * Holds active Host/Client multiplayer session + seamless Auto-Reconnect state.
  */
 object MultiplayerSessionHolder {
     @Volatile var hostServer: MultiplayerHostServer? = null
@@ -326,7 +349,56 @@ object MultiplayerSessionHolder {
     @Volatile var client: MultiplayerClient? = null
     @Volatile var isRemoteArenaMode: Boolean = false
 
+    @Volatile var lastWsUrl: String = ""
+    @Volatile var lastPlayerName: String = "AGENT"
+    @Volatile var lastRoomCode: String = ""
+    @Volatile var lastTeam: TeamSide = TeamSide.BLUE
+    @Volatile var isReconnecting: Boolean = false
+
+    private val reconnectActive = AtomicBoolean(false)
+
+    fun saveConnectionParams(wsUrl: String, playerName: String, roomCode: String, team: TeamSide) {
+        lastWsUrl = wsUrl
+        lastPlayerName = playerName
+        lastRoomCode = roomCode
+        lastTeam = team
+    }
+
+    fun triggerAutoReconnect(onNewClient: (MultiplayerClient) -> Unit) {
+        if (lastWsUrl.isEmpty() || !reconnectActive.compareAndSet(false, true)) return
+        isReconnecting = true
+        Thread {
+            try {
+                for (attempt in 1..6) {
+                    Thread.sleep(2200L)
+                    if (!reconnectActive.get()) break
+                    try {
+                        val next = MultiplayerClient(URI(lastWsUrl), lastPlayerName, lastRoomCode, lastTeam)
+                        client?.shutdownCleanly()
+                        client = next
+                        onNewClient(next)
+                        next.connectBlocking(3, TimeUnit.SECONDS)
+                        if (next.isConnected) {
+                            isReconnecting = false
+                            reconnectActive.set(false)
+                            return@Thread
+                        }
+                    } catch (_: Throwable) { }
+                }
+            } finally {
+                isReconnecting = false
+                reconnectActive.set(false)
+            }
+        }.apply {
+            name = "RW-AutoReconnect"
+            isDaemon = true
+            start()
+        }
+    }
+
     fun stopAll() {
+        reconnectActive.set(false)
+        isReconnecting = false
         try { client?.shutdownCleanly() } catch (_: Throwable) { }
         try { lanBroadcaster?.stop() } catch (_: Throwable) { }
         try { hostServer?.shutdownCleanly() } catch (_: Throwable) { }

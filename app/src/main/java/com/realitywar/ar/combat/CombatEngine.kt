@@ -66,7 +66,10 @@ data class CombatUnit(
     var dodgeCooldown: Float = 0f,
     var strafeOffset: Float = 0f,
     var respawnTimer: Float = 0f,
-    var kills: Int = 0
+    var kills: Int = 0,
+    var facingYawDeg: Float = 0f,
+    var walkCycle: Float = 0f,
+    var spawnProtected: Boolean = false
 ) {
     val isAlive: Boolean get() = hp > 0 && respawnTimer <= 0f
 }
@@ -100,6 +103,85 @@ data class ExplosionEffect(
     val g: Float,
     val b: Float
 )
+
+data class BloodParticle(
+    var pos: Vec3,
+    var vel: Vec3,
+    var life: Float,
+    val maxLife: Float,
+    val size: Float,
+    val r: Float,
+    val g: Float,
+    val b: Float
+)
+
+data class HitPopupEvent(
+    val worldPos: Vec3,
+    val damage: Int,
+    val isHeadshot: Boolean,
+    val isKill: Boolean
+)
+
+object BloodVfxSpawner {
+    fun spawnBurst(
+        targetList: MutableList<BloodParticle>,
+        origin: Vec3,
+        isKill: Boolean,
+        isHeadshot: Boolean
+    ) {
+        val count = when {
+            isKill -> 26
+            isHeadshot -> 18
+            else -> 13
+        }
+        for (i in 0 until count) {
+            val angle = Random.nextFloat() * 2f * PI.toFloat()
+            val elev = Random.nextFloat() * 1.4f - 0.35f
+            val speed = (if (isKill) 2.8f else 1.85f) * (0.45f + Random.nextFloat() * 0.85f)
+            val vx = cos(angle) * speed
+            val vy = sin(elev) * speed + (if (isKill) 1.15f else 0.75f)
+            val vz = sin(angle) * speed
+            val maxLife = if (isKill) 0.55f + Random.nextFloat() * 0.35f else 0.38f + Random.nextFloat() * 0.24f
+            val bright = Random.nextFloat() < 0.65f
+            val size = (if (isKill) 0.048f else 0.036f) * (0.7f + Random.nextFloat() * 0.8f)
+
+            targetList.add(
+                BloodParticle(
+                    pos = origin + Vec3(
+                        (Random.nextFloat() - 0.5f) * 0.14f,
+                        (Random.nextFloat() - 0.5f) * 0.14f,
+                        (Random.nextFloat() - 0.5f) * 0.14f
+                    ),
+                    vel = Vec3(vx, vy, vz),
+                    life = maxLife,
+                    maxLife = maxLife,
+                    size = size,
+                    r = if (bright) 0.96f else 0.62f,
+                    g = if (bright) 0.04f else 0.01f,
+                    b = if (bright) 0.08f else 0.02f
+                )
+            )
+        }
+        // Keep mobile particle count strictly capped for guaranteed 60 FPS
+        while (targetList.size > 140) {
+            targetList.removeAt(0)
+        }
+    }
+
+    fun updateAll(list: MutableList<BloodParticle>, dt: Float) {
+        val it = list.iterator()
+        while (it.hasNext()) {
+            val p = it.next()
+            p.life -= dt
+            if (p.life <= 0f) {
+                it.remove()
+            } else {
+                p.vel = Vec3(p.vel.x * (1f - dt * 1.8f), p.vel.y - 5.8f * dt, p.vel.z * (1f - dt * 1.8f))
+                p.pos = p.pos + p.vel * dt
+            }
+        }
+    }
+}
 
 enum class BlipType { ENEMY, BOSS, ALLY }
 
@@ -154,6 +236,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
     val lasers = mutableListOf<LaserBeam>()
     val bolts = mutableListOf<PlasmaBolt>()
     val explosions = mutableListOf<ExplosionEffect>()
+    val bloodParticles = mutableListOf<BloodParticle>()
 
     private var nextUnitId = 1
     var weapon: WeaponSpec = WeaponRepository.getSelected()
@@ -216,6 +299,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
 
     var onPlayerDamaged: ((Float) -> Unit)? = null
     var onEvoUpgrade: ((Int) -> Unit)? = null
+    var onHitPopup: ((HitPopupEvent) -> Unit)? = null
 
     fun equipWeapon(spec: WeaponSpec) {
         weapon = spec
@@ -231,6 +315,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
         lasers.clear()
         bolts.clear()
         explosions.clear()
+        bloodParticles.clear()
         weapon = WeaponRepository.getSelected()
         score = 0
         wave = 1
@@ -267,11 +352,11 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
         units.clear()
         val baseYaw = atan2(playerForward.x.toDouble(), -playerForward.z.toDouble()).toFloat()
         val configs = listOf(
-            Triple(-0.55f, 2.4f, 0.0f),   // Static Close-Left
-            Triple(0.0f, 3.0f, 0.0f),     // Static Center Bullseye
-            Triple(0.55f, 2.4f, 0.0f),    // Static Close-Right
-            Triple(-0.35f, 4.2f, 1.35f),  // Moving Mid-Range Target
-            Triple(0.35f, 5.2f, 1.85f)    // Fast Long-Range Strafe Target
+            Triple(-0.55f, 2.4f, 0.0f),
+            Triple(0.0f, 3.0f, 0.0f),
+            Triple(0.55f, 2.4f, 0.0f),
+            Triple(-0.35f, 4.0f, 1.35f),
+            Triple(0.35f, 4.8f, 1.85f)
         )
         for ((idx, cfg) in configs.withIndex()) {
             val (yawOff, dist, speed) = cfg
@@ -296,7 +381,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                     phase = idx * 1.1f,
                     hp = 100,
                     maxHp = 100,
-                    radius = if (dist > 4f) 0.30f else 0.26f,
+                    radius = if (dist > 4f) 0.34f else 0.30f,
                     attackDamage = 0,
                     baseFireCooldown = 999f,
                     fireTimer = 999f
@@ -330,7 +415,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
             val yaw = baseYaw + t * spreadArc + Random.nextFloat() * 0.25f - 0.125f
             val dist = when (archetype) {
                 EnemyArchetype.BOSS_DREADNOUGHT -> 3.4f
-                EnemyArchetype.PHANTOM_DODGER -> Random.nextFloat() * 1.4f + 2.6f
+                EnemyArchetype.PHANTOM_DODGER -> Random.nextFloat() * 1.2f + 2.2f
                 else -> Random.nextFloat() * 1.3f + 1.85f
             }
             val height = Random.nextFloat() * 0.85f - 0.15f
@@ -414,8 +499,8 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                 isAlly -> config.playerTeam
                 else -> enemyTeam
             }
-            val angle = baseYaw + ((i.toFloat() / botsCount) - 0.5f) * 2.5f + Random.nextFloat() * 0.3f
-            val dist = Random.nextFloat() * 2.2f + 2.8f
+            val angle = baseYaw + ((i.toFloat() / botsCount) - 0.5f) * 2.2f + Random.nextFloat() * 0.25f
+            val dist = Random.nextFloat() * 1.8f + 2.4f
             val anchor = Vec3(
                 playerPos.x + sin(angle) * dist,
                 playerPos.y - 0.1f,
@@ -435,7 +520,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                     phase = Random.nextFloat() * 6.28f,
                     hp = MAX_PLAYER_HP,
                     maxHp = MAX_PLAYER_HP,
-                    radius = 0.34f,
+                    radius = 0.44f,
                     attackDamage = 22,
                     baseFireCooldown = 1.85f,
                     fireTimer = 1.5f + Random.nextFloat() * 1.5f
@@ -466,14 +551,10 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
         if (recoilAmount > 0f) recoilAmount = (recoilAmount - dt * 5.2f).coerceAtLeast(0f)
         if (muzzleFlashTimer > 0f) muzzleFlashTimer = (muzzleFlashTimer - dt).coerceAtLeast(0f)
         if (damageFlash > 0f) damageFlash = (damageFlash - dt * 2.4f).coerceAtLeast(0f)
-        if (bannerTimer > 0f) {
-            bannerTimer -= dt
-            if (bannerTimer <= 0f) bannerText = ""
-        }
-        if (killFeedTimer > 0f) {
-            killFeedTimer -= dt
-            if (killFeedTimer <= 0f) killFeed = ""
-        }
+        if (bannerTimer > 0f) { bannerTimer -= dt; if (bannerTimer <= 0f) bannerText = "" }
+        if (killFeedTimer > 0f) { killFeedTimer -= dt; if (killFeedTimer <= 0f) killFeed = "" }
+
+        BloodVfxSpawner.updateAll(bloodParticles, dt)
 
         if (isGameOver) return
 
@@ -487,7 +568,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                     config.mode == GameMode.SQUAD_TEAM_3V3 -> "TEAM DRAW ($blueScore - $redScore)"
                     else -> "MATCH COMPLETE - KILLS: $kills | SCORE: $score"
                 }
-                showBanner(result, 10f)
+                showBanner(result, 12f)
                 return
             }
         }
@@ -534,7 +615,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                         u.hp = u.maxHp
                         if (config.mode != GameMode.PRACTICE_RANGE) {
                             val ang = Random.nextFloat() * 2f * PI.toFloat()
-                            val dist = Random.nextFloat() * 2f + 2.8f
+                            val dist = Random.nextFloat() * 2f + 2.6f
                             u.anchorPos = Vec3(playerPos.x + sin(ang) * dist, playerPos.y - 0.1f, playerPos.z - cos(ang) * dist)
                         }
                         u.pos = u.anchorPos
@@ -543,12 +624,13 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                 continue
             }
 
+            val oldPos = u.pos
             u.phase += dt * u.orbitSpeed
             if (u.dodgeCooldown > 0f) u.dodgeCooldown = (u.dodgeCooldown - dt).coerceAtLeast(0f)
             if (u.hitFlash > 0f) u.hitFlash = (u.hitFlash - dt * 4.5f).coerceAtLeast(0f)
 
             val bobY = when (u.archetype) {
-                EnemyArchetype.SQUAD_AVATAR -> sin(u.phase * 2.2f) * 0.04f
+                EnemyArchetype.SQUAD_AVATAR -> sin(u.phase * 2.4f) * 0.04f
                 EnemyArchetype.PRACTICE_TARGET -> if (u.orbitRadius > 0f) sin(u.phase * 1.4f) * 0.16f else 0f
                 else -> sin(u.phase * 1.8f) * 0.22f
             }
@@ -558,6 +640,13 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                 u.anchorPos.y + bobY,
                 u.anchorPos.z + sin(u.phase) * u.orbitRadius
             )
+
+            // Face player & animate running legs
+            val toPlayerX = playerPos.x - u.pos.x
+            val toPlayerZ = playerPos.z - u.pos.z
+            u.facingYawDeg = Math.toDegrees(atan2(toPlayerX.toDouble(), toPlayerZ.toDouble())).toFloat()
+            val movedDist = (u.pos - oldPos).length()
+            u.walkCycle += movedDist * 7.5f
 
             if (config.mode != GameMode.PRACTICE_RANGE) {
                 u.fireTimer -= dt
@@ -569,26 +658,11 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
         }
 
         val laserIt = lasers.iterator()
-        while (laserIt.hasNext()) {
-            val l = laserIt.next()
-            l.life -= dt
-            if (l.life <= 0f) laserIt.remove()
-        }
-
+        while (laserIt.hasNext()) { val l = laserIt.next(); l.life -= dt; if (l.life <= 0f) laserIt.remove() }
         val boltIt = bolts.iterator()
-        while (boltIt.hasNext()) {
-            val b = boltIt.next()
-            b.pos = b.pos + b.vel * dt
-            b.life -= dt
-            if (b.life <= 0f) boltIt.remove()
-        }
-
+        while (boltIt.hasNext()) { val b = boltIt.next(); b.pos = b.pos + b.vel * dt; b.life -= dt; if (b.life <= 0f) boltIt.remove() }
         val expIt = explosions.iterator()
-        while (expIt.hasNext()) {
-            val e = expIt.next()
-            e.life -= dt
-            if (e.life <= 0f) expIt.remove()
-        }
+        while (expIt.hasNext()) { val e = expIt.next(); e.life -= dt; if (e.life <= 0f) expIt.remove() }
     }
 
     private fun handleUnitAttack(attacker: CombatUnit, playerPos: Vec3, playerRight: Vec3) {
@@ -597,6 +671,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
             lasers.add(LaserBeam(attacker.pos, enemy.pos, 0.16f, 0.16f, 0.15f, 0.7f, 1.0f, 7f))
             enemy.hp -= attacker.attackDamage
             enemy.hitFlash = 0.8f
+            BloodVfxSpawner.spawnBurst(bloodParticles, enemy.pos, enemy.hp <= 0, false)
             if (enemy.hp <= 0) handleBotKilledTarget(attacker, enemy)
             return
         }
@@ -609,6 +684,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                 lasers.add(LaserBeam(attacker.pos, otherTarget.pos, 0.16f, 0.16f, 1.0f, 0.25f, 0.2f, 7f))
                 otherTarget.hp -= attacker.attackDamage
                 otherTarget.hitFlash = 0.8f
+                BloodVfxSpawner.spawnBurst(bloodParticles, otherTarget.pos, otherTarget.hp <= 0, false)
                 if (otherTarget.hp <= 0) handleBotKilledTarget(attacker, otherTarget)
                 return
             }
@@ -636,7 +712,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
             deaths++
             if (config.mode == GameMode.SOLO_WAVES) {
                 isGameOver = true
-                showBanner("AGENT DOWN - WAVE $wave | SCORE $score", 10f)
+                showBanner("AGENT DOWN - WAVE $wave | SCORE $score", 12f)
             } else {
                 if (config.mode == GameMode.SQUAD_TEAM_3V3) {
                     if (config.playerTeam == TeamSide.BLUE) redScore++ else blueScore++
@@ -650,7 +726,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
     private fun handleBotKilledTarget(killer: CombatUnit, victim: CombatUnit) {
         killer.kills++
         victim.respawnTimer = 3.0f
-        explosions.add(ExplosionEffect(victim.pos, 0.45f, 0.45f, true, 1f, 0.45f, 0.1f))
+        explosions.add(ExplosionEffect(victim.pos, 0.45f, 0.45f, true, 1f, 0.15f, 0.15f))
         if (config.mode == GameMode.SQUAD_TEAM_3V3) {
             if (killer.team == TeamSide.BLUE) blueScore++ else redScore++
         }
@@ -709,15 +785,21 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                 lasers.add(LaserBeam(muzzlePos, missEnd, 0.13f, 0.13f, lr, lg, lb, beamWidth))
             } else {
                 hitAny = true
-                val (unit, dist) = hit
+                val (unit, dist, isHeadshot) = hit
                 val hitPoint = rayOrigin + pelletDir * dist
                 lasers.add(LaserBeam(muzzlePos, hitPoint, 0.15f, 0.15f, lr, lg, lb, beamWidth))
 
-                val dmg = (weapon.damagePerPellet * evoMultiplier).toInt()
+                val hsMult = if (isHeadshot) 1.5f else 1.0f
+                val dmg = (weapon.damagePerPellet * evoMultiplier * hsMult).toInt()
                 unit.hp -= dmg
                 unit.hitFlash = 1.0f
 
-                if (unit.hp <= 0) {
+                val isKill = unit.hp <= 0
+                // Spawn rich 3D crimson blood splatter burst right at impact point!
+                BloodVfxSpawner.spawnBurst(bloodParticles, hitPoint, isKill, isHeadshot)
+                onHitPopup?.invoke(HitPopupEvent(hitPoint, dmg, isHeadshot, isKill))
+
+                if (isKill) {
                     kills++
                     if (unit.archetype == EnemyArchetype.BOSS_DREADNOUGHT) bossKills++
                     val pts = when (unit.archetype) {
@@ -726,7 +808,7 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                         EnemyArchetype.SQUAD_AVATAR -> 200
                         EnemyArchetype.PRACTICE_TARGET -> 100
                         else -> 120
-                    }
+                    } + (if (isHeadshot) 50 else 0)
                     score += pts
                     when (config.mode) {
                         GameMode.SOLO_WAVES -> units.remove(unit)
@@ -738,13 +820,14 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
                             }
                         }
                     }
-                    explosions.add(ExplosionEffect(unit.pos, 0.50f, 0.50f, true, lr, lg, lb))
-                    postKillFeed("${config.playerName} DESTROYED ${unit.callsign} (+$pts)")
+                    explosions.add(ExplosionEffect(unit.pos, 0.50f, 0.50f, true, 0.95f, 0.12f, 0.16f))
+                    val hsTag = if (isHeadshot) " [HEADSHOT]" else ""
+                    postKillFeed("${config.playerName}$hsTag ELIMINATED ${unit.callsign} (+$pts)")
                     checkEvoUpgrade()
                     bestOutcome = FireOutcome.KILL
                 } else {
-                    score += 15
-                    explosions.add(ExplosionEffect(hitPoint, 0.20f, 0.20f, false, 1f, 0.95f, 0.25f))
+                    score += if (isHeadshot) 25 else 15
+                    explosions.add(ExplosionEffect(hitPoint, 0.20f, 0.20f, false, 0.96f, 0.12f, 0.18f))
                     if (bestOutcome != FireOutcome.KILL) bestOutcome = FireOutcome.HIT
                 }
             }
@@ -773,27 +856,47 @@ class CombatEngine(val config: MatchConfig = MatchConfig()) {
         }
     }
 
-    private fun findClosestEnemyHit(rayOrigin: Vec3, rayDir: Vec3, maxRange: Float): Pair<CombatUnit, Float>? {
+    private fun findClosestEnemyHit(rayOrigin: Vec3, rayDir: Vec3, maxRange: Float): Triple<CombatUnit, Float, Boolean>? {
         val dir = rayDir.normalized()
         var bestUnit: CombatUnit? = null
         var bestT = maxRange
+        var bestHead = false
 
         for (u in units) {
             if (!u.isAlive || u.isAlly) continue
-            val hitRadius = u.radius * 1.32f
-            val oc = rayOrigin - u.pos
-            val b = oc.dot(dir)
-            val c = oc.dot(oc) - hitRadius * hitRadius
-            val disc = b * b - c
-            if (disc >= 0f) {
-                val t = -b - sqrt(disc)
-                if (t > 0.15f && t < bestT) {
-                    bestT = t
-                    bestUnit = u
-                }
+            // 1. Head / Core Critical Hitbox
+            val headCenter = Vec3(u.pos.x, u.pos.y + u.radius * 0.78f, u.pos.z)
+            val headR = u.radius * 0.52f
+            val hT = raySphere(rayOrigin, dir, headCenter, headR, bestT)
+            if (hT != null) {
+                bestT = hT
+                bestUnit = u
+                bestHead = true
+            }
+            // 2. Main Body Hitbox
+            val bodyR = u.radius * 1.32f
+            val bT = raySphere(rayOrigin, dir, u.pos, bodyR, bestT)
+            if (bT != null) {
+                bestT = bT
+                bestUnit = u
+                bestHead = false
             }
         }
-        return bestUnit?.let { it to bestT }
+        return bestUnit?.let { Triple(it, bestT, bestHead) }
+    }
+
+    private fun raySphere(origin: Vec3, dir: Vec3, center: Vec3, radius: Float, maxT: Float): Float? {
+        val oc = origin - center
+        val b = oc.dot(dir)
+        val c = oc.dot(oc) - radius * radius
+        val disc = b * b - c
+        if (disc < 0f) return null
+        val sq = sqrt(disc)
+        val t1 = -b - sq
+        if (t1 in 0.12f..maxT) return t1
+        val t2 = -b + sq
+        if (t1 < 0.12f && t2 > 0.12f) return 0.18f
+        return null
     }
 
     private fun showBanner(msg: String, durationSec: Float) {

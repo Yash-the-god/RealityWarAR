@@ -1,5 +1,7 @@
 package com.realitywar.ar.net
 
+import android.content.Context
+import android.net.wifi.WifiManager
 import com.realitywar.ar.combat.GameMode
 import org.json.JSONObject
 import java.net.DatagramPacket
@@ -8,9 +10,6 @@ import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Zero-config UDP broadcaster & scanner for instant Wi-Fi / Hotspot room discovery.
- */
 class LanRoomBroadcaster {
     private val running = AtomicBoolean(false)
     private var thread: Thread? = null
@@ -30,21 +29,23 @@ class LanRoomBroadcaster {
                 while (running.get()) {
                     try {
                         val ip = NetUtils.getLocalIpv4Address()
-                        val json = JSONObject().apply {
-                            put("app", "REALITY_WAR_AR")
-                            put("room", roomCodeProvider())
-                            put("ip", ip)
-                            put("port", NetUtils.DEFAULT_WS_PORT)
-                            put("host", hostNameProvider())
-                            put("mode", modeProvider().name)
-                            put("count", playerCountProvider())
-                            put("max", 6)
+                        if (ip != "127.0.0.1") {
+                            val json = JSONObject().apply {
+                                put("app", "REALITY_WAR_AR")
+                                put("room", roomCodeProvider())
+                                put("ip", ip)
+                                put("port", NetUtils.DEFAULT_WS_PORT)
+                                put("host", hostNameProvider())
+                                put("mode", modeProvider().name)
+                                put("count", playerCountProvider())
+                                put("max", 6)
+                            }
+                            val bytes = json.toString().toByteArray(Charsets.UTF_8)
+                            val packet = DatagramPacket(bytes, bytes.size, broadcastAddr, NetUtils.DEFAULT_UDP_PORT)
+                            socket.send(packet)
                         }
-                        val bytes = json.toString().toByteArray(Charsets.UTF_8)
-                        val packet = DatagramPacket(bytes, bytes.size, broadcastAddr, NetUtils.DEFAULT_UDP_PORT)
-                        socket.send(packet)
                     } catch (_: Throwable) { }
-                    Thread.sleep(1000L)
+                    Thread.sleep(900L)
                 }
             } catch (_: Throwable) {
             } finally {
@@ -64,19 +65,25 @@ class LanRoomBroadcaster {
     }
 }
 
-class LanRoomScanner(private val onRoomsUpdated: (List<DiscoveredLanRoom>) -> Unit) {
+class LanRoomScanner(
+    private val context: Context? = null,
+    private val onRoomsUpdated: (List<DiscoveredLanRoom>) -> Unit
+) {
     private val running = AtomicBoolean(false)
     private var socket: DatagramSocket? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     private val rooms = ConcurrentHashMap<String, DiscoveredLanRoom>()
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
         rooms.clear()
+        acquireMulticastLock()
+
         Thread {
             try {
                 val sock = DatagramSocket(NetUtils.DEFAULT_UDP_PORT).apply {
                     reuseAddress = true
-                    soTimeout = 1000
+                    soTimeout = 900
                 }
                 socket = sock
                 val buf = ByteArray(1024)
@@ -113,6 +120,7 @@ class LanRoomScanner(private val onRoomsUpdated: (List<DiscoveredLanRoom>) -> Un
             } catch (_: Throwable) {
             } finally {
                 try { socket?.close() } catch (_: Throwable) { }
+                releaseMulticastLock()
             }
         }.apply {
             name = "RW-LanScanner"
@@ -121,9 +129,27 @@ class LanRoomScanner(private val onRoomsUpdated: (List<DiscoveredLanRoom>) -> Un
         }
     }
 
+    private fun acquireMulticastLock() {
+        try {
+            val wm = context?.applicationContext?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val lock = wm?.createMulticastLock("RealityWarAR-LAN")
+            lock?.setReferenceCounted(false)
+            lock?.acquire()
+            multicastLock = lock
+        } catch (_: Throwable) { }
+    }
+
+    private fun releaseMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) multicastLock?.release()
+        } catch (_: Throwable) { }
+        multicastLock = null
+    }
+
     fun stop() {
         running.set(false)
         try { socket?.close() } catch (_: Throwable) { }
         socket = null
+        releaseMulticastLock()
     }
 }
