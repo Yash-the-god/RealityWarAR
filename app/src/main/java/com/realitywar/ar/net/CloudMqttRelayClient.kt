@@ -6,6 +6,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
@@ -16,7 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Pure-Kotlin RFC-3.1.1 MQTT-over-WSS client built on OkHttp3.
- * Enables instant ₹0 4G/5G/Wi-Fi online multiplayer anywhere — NO HOTSPOT, NO IP, NO SERVER SETUP!
+ * Enables instant ₹0 4G/5G/Wi-Fi online multiplayer anywhere — NO HOTSPOT, NO IP!
  */
 class CloudMqttRelayClient(
     private val clientId: String,
@@ -25,7 +26,6 @@ class CloudMqttRelayClient(
     private val onStatusChanged: (status: String, connected: Boolean) -> Unit
 ) {
     companion object {
-        // Primary & backup always-on public WSS MQTT brokers
         val BROKERS = listOf(
             'E' to "wss://broker.emqx.io:8084/mqtt",
             'H' to "wss://broker.hivemq.com:8884/mqtt",
@@ -62,11 +62,6 @@ class CloudMqttRelayClient(
     fun isConnected(): Boolean = connectedFlag.get()
     fun currentBrokerCode(): Char = pinnedBrokerCode ?: BROKERS[activeBrokerIndex % BROKERS.size].first
 
-    /**
-     * Connect to cloud relay.
-     * Pass forceBrokerCode = null for Host (auto-failover across brokers),
-     * or pass the Host's broker code for Joiners so everyone lands on the exact same relay!
-     */
     fun connect(forceBrokerCode: Char? = null) {
         allowReconnect = true
         pinnedBrokerCode = forceBrokerCode?.uppercaseChar()
@@ -89,7 +84,7 @@ class CloudMqttRelayClient(
         if (!connectedFlag.get()) return false
         val ws = webSocket ?: return false
         val packet = buildPublishPacket(topic, payload)
-        return ws.send(ByteString.of(packet, 0, packet.size))
+        return ws.send(packet.toByteString())
     }
 
     fun disconnect() {
@@ -98,7 +93,7 @@ class CloudMqttRelayClient(
         pingFuture?.cancel(true)
         reconnectFuture?.cancel(true)
         try {
-            webSocket?.send(ByteString.of(0xE0.toByte(), 0x00))
+            webSocket?.send(byteArrayOf(0xE0.toByte(), 0x00).toByteString())
             webSocket?.close(1000, "bye")
         } catch (_: Exception) {}
         webSocket = null
@@ -127,7 +122,7 @@ class CloudMqttRelayClient(
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 val connectPkt = buildConnectPacket(clientId, keepAliveSec = 25)
-                ws.send(ByteString.of(connectPkt, 0, connectPkt.size))
+                ws.send(connectPkt.toByteString())
             }
 
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
@@ -166,7 +161,7 @@ class CloudMqttRelayClient(
         pingFuture = scheduler.scheduleAtFixedRate({
             if (connectedFlag.get()) {
                 try {
-                    webSocket?.send(ByteString.of(0xC0.toByte(), 0x00))
+                    webSocket?.send(byteArrayOf(0xC0.toByte(), 0x00).toByteString())
                 } catch (_: Exception) {}
             }
         }, 12, 12, TimeUnit.SECONDS)
@@ -182,28 +177,23 @@ class CloudMqttRelayClient(
         body.write((topicBytes.size shr 8) and 0xFF)
         body.write(topicBytes.size and 0xFF)
         body.write(topicBytes)
-        body.write(0x00) // QoS 0
+        body.write(0x00)
         val out = ByteArrayOutputStream()
         out.write(0x82)
         writeRemainingLength(out, body.size())
         out.write(body.toByteArray())
-        ws.send(out.toByteArray().let { ByteString.of(it, 0, it.size) })
+        ws.send(out.toByteArray().toByteString())
     }
 
     private fun buildConnectPacket(cid: String, keepAliveSec: Int): ByteArray {
         val cidBytes = cid.take(23).toByteArray(StandardCharsets.UTF_8)
         val body = ByteArrayOutputStream()
-        // Protocol Name "MQTT"
         body.write(0x00); body.write(0x04)
         body.write('M'.code); body.write('Q'.code); body.write('T'.code); body.write('T'.code)
-        // Protocol Level 4 (MQTT 3.1.1)
         body.write(0x04)
-        // Clean Session flag
         body.write(0x02)
-        // Keep Alive
         body.write((keepAliveSec shr 8) and 0xFF)
         body.write(keepAliveSec and 0xFF)
-        // Client ID
         body.write((cidBytes.size shr 8) and 0xFF)
         body.write(cidBytes.size and 0xFF)
         body.write(cidBytes)
@@ -225,7 +215,7 @@ class CloudMqttRelayClient(
         body.write(payloadBytes)
 
         val out = ByteArrayOutputStream(5 + body.size())
-        out.write(0x30) // PUBLISH QoS 0
+        out.write(0x30)
         writeRemainingLength(out, body.size())
         out.write(body.toByteArray())
         return out.toByteArray()
@@ -281,7 +271,7 @@ class CloudMqttRelayClient(
         for ((header, body) in frames) {
             val packetType = header shr 4
             when (packetType) {
-                2 -> { // CONNACK
+                2 -> {
                     if (body.size >= 2 && body[1].toInt() == 0) {
                         connectedFlag.set(true)
                         startMqttPingLoop()
@@ -293,19 +283,18 @@ class CloudMqttRelayClient(
                         scheduleReconnect("CONNACK_ERR")
                     }
                 }
-                3 -> { // PUBLISH
+                3 -> {
                     if (body.size < 2) continue
                     val qos = (header shr 1) and 0x03
                     val topicLen = ((body[0].toInt() and 0xFF) shl 8) or (body[1].toInt() and 0xFF)
                     var pos = 2 + topicLen
                     if (pos > body.size) continue
                     val topic = String(body, 2, topicLen, StandardCharsets.UTF_8)
-                    if (qos > 0) pos += 2 // skip packet ID
+                    if (qos > 0) pos += 2
                     if (pos > body.size) continue
                     val payload = String(body, pos, body.size - pos, StandardCharsets.UTF_8)
                     onMessage(topic, payload)
                 }
-                // 9 = SUBACK, 13 = PINGRESP -> ignored cleanly
             }
         }
     }
