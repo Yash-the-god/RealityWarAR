@@ -60,7 +60,9 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
     private lateinit var shirtCycleBtn: TextView
 
     private lateinit var bigCodeCard: LinearLayout
+    private lateinit var bigCodeHeader: TextView
     private lateinit var bigCodeText: TextView
+    private lateinit var shareButtonsRow: LinearLayout
     private lateinit var joinCodeInput: EditText
 
     private lateinit var statusLine: TextView
@@ -71,7 +73,6 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
         super.onCreate(savedInstanceState)
         enableFullscreen()
 
-        // Persistent per-phone device ID so re-tapping Join NEVER creates duplicate players!
         val sp = getSharedPreferences("rw_device_identity", Context.MODE_PRIVATE)
         persistentDeviceId = sp.getString("dev_id", null) ?: run {
             val id = "D" + UUID.randomUUID().toString().replace("-", "").take(7)
@@ -89,7 +90,6 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
             setPadding(24, 10, 24, 10)
         }
 
-        // === TOP BAR WITH EDITABLE CALLSIGN (SO FRIENDS HAVE DISTINCT NAMES!) ===
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -102,7 +102,7 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
         }
 
         topBar.addView(TextView(this).apply {
-            text = "4G/5G SQUAD // "
+            text = "v8.1 SQUAD // "
             textSize = 13.5f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(CyberPalette.NEON_GREEN)
@@ -127,7 +127,7 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
                 val nm = currentCallsign()
                 PlayerProfileStore.saveCallsign(this, nm)
                 syncLocalProfileToRoom()
-                Toast.makeText(this, "Name set to $nm", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Name saved: $nm", Toast.LENGTH_SHORT).show()
             },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = 8 }
         )
@@ -150,7 +150,7 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
-        // === LEFT PANEL: CREATE / JOIN ROOM ===
+        // === LEFT PANEL ===
         val leftScroll = ScrollView(this).apply {
             isFillViewport = true
             background = CyberPanelDrawable(CyberPalette.GLASS_PANEL, CyberPalette.NEON_CYAN, 20f, 2.2f)
@@ -214,37 +214,43 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 6 }
         }
-        bigCodeCard.addView(TextView(this).apply {
-            text = "ROOM CODE (SHARE ON WHATSAPP):"
+        bigCodeHeader = TextView(this).apply {
+            text = "CONNECTING TO 4G/5G SERVER..."
             textSize = 10f
             typeface = Typeface.MONOSPACE
-            setTextColor(CyberPalette.NEON_GREEN)
-        })
+            setTextColor(CyberPalette.NEON_GOLD)
+        }
         bigCodeText = TextView(this).apply {
-            text = "-----"
+            text = "WAIT..."
             textSize = 30f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(CyberPalette.NEON_GOLD)
             letterSpacing = 0.25f
             setPadding(0, 2, 0, 6)
         }
-        val shareRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        shareRow.addView(CyberWidgets.createChipButton(this, "COPY", CyberPalette.NEON_CYAN) {
+        shareButtonsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+        }
+        shareButtonsRow.addView(CyberWidgets.createChipButton(this, "COPY", CyberPalette.NEON_CYAN) {
             val code = OnlineSquadSession.engine?.roomCode ?: return@createChipButton
+            if (code.isBlank()) return@createChipButton
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                 .setPrimaryClip(ClipData.newPlainText("RealityWarCode", code))
-            Toast.makeText(this, "Code $code copied!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Room Code $code copied!", Toast.LENGTH_SHORT).show()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 })
-        shareRow.addView(CyberWidgets.createChipButton(this, "WHATSAPP SHARE", CyberPalette.NEON_GREEN) {
+        shareButtonsRow.addView(CyberWidgets.createChipButton(this, "WHATSAPP", CyberPalette.NEON_GREEN) {
             val code = OnlineSquadSession.engine?.roomCode ?: return@createChipButton
+            if (code.isBlank()) return@createChipButton
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, "Join my Reality War AR Match!\nMode: ${selectedMode.label}\nRoom Code: $code\n(Works on 4G/5G — No Hotspot!)")
+                putExtra(Intent.EXTRA_TEXT, "Join my Reality War AR (v8.1) Match!\nMode: ${selectedMode.label}\nRoom Code: $code\n(Works on 4G/5G — No Hotspot!)")
             }
             startActivity(Intent.createChooser(shareIntent, "Share Room Code"))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        bigCodeCard.addView(bigCodeHeader)
         bigCodeCard.addView(bigCodeText)
-        bigCodeCard.addView(shareRow)
+        bigCodeCard.addView(shareButtonsRow)
         createPane.addView(bigCodeCard)
         leftCol.addView(createPane)
 
@@ -255,7 +261,7 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 }
         }
         joinCodeInput = EditText(this).apply {
-            hint = "5-DIGIT CODE"
+            hint = "e.g. E4829"
             textSize = 20f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(CyberPalette.NEON_GOLD)
@@ -272,7 +278,7 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.85f))
         joinPane.addView(joinRow)
         joinPane.addView(TextView(this).apply {
-            text = "• Works on 4G/5G anywhere — Zero Hotspot!\n• Real-Human Live Vision + True 3D Holo ADS\n• 500 HP • 1 Life • Strict No-Respawn"
+            text = "• Enter exact code from Host (e.g. E4829 or H4829)\n• Both phones must have 4G/5G internet & v8.1!\n• Auto-Retry Join + 1.1.1.1 DNS-over-HTTPS built-in"
             textSize = 10.5f
             typeface = Typeface.MONOSPACE
             setTextColor(CyberPalette.TEXT_DIM)
@@ -296,7 +302,7 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
         leftCol.addView(botsBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 10 })
         leftScroll.addView(leftCol)
 
-        // === RIGHT PANEL: LIGHT WARS AR STYLE 6-SLOT VISUAL PLAYER CARDS ===
+        // === RIGHT PANEL: 6-SLOT PLAYER CARDS ===
         val rightCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(16, 12, 16, 12)
@@ -305,9 +311,9 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
         }
 
         statusLine = TextView(this).apply {
-            text = "4G/5G CLOUD READY // CREATE OR JOIN ROOM"
+            text = "v8.1 READY // CREATE OR JOIN 4G/5G ROOM"
             textSize = 11f
-            typeface = Typeface.MONOSPACE
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(CyberPalette.NEON_GREEN)
             setPadding(0, 0, 0, 6)
         }
@@ -329,7 +335,6 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
         teamRow.addView(teamBlueBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 })
         teamRow.addView(teamRedBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        // 2x3 Grid of 6 Light Wars AR Player Slot Cards!
         slotsGridContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -337,7 +342,7 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
 
         startMatchBtn = CyberWidgets.createChipButton(this, "CREATE OR JOIN A ROOM FIRST", CyberPalette.TEXT_MUTED) {
             val eng = OnlineSquadSession.engine ?: return@createChipButton
-            if (eng.isHost) eng.startMatchAsHost()
+            if (eng.isHost && eng.isRoomLive) eng.startMatchAsHost()
         }
         startMatchBtn.isEnabled = false
 
@@ -390,11 +395,10 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
                     }
                 }
                 if (p != null) {
-                    val slotNum = "0${slotIdx + 1}"
                     val roleTag = if (p.isHost) "HOST" else if (selectedMode == MatchMode.TEAM_3V3) p.team else "READY"
                     val wShort = WeaponRepository.byId(p.weaponId).name.substringBefore(" ")
                     card.addView(TextView(this).apply {
-                        text = "$slotNum  [$roleTag]"
+                        text = "0${slotIdx + 1}  [$roleTag]"
                         textSize = 9.5f
                         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
                         setTextColor(if (p.isHost) CyberPalette.NEON_GOLD else CyberPalette.NEON_GREEN)
@@ -443,22 +447,27 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
             localWeaponId = WeaponRepository.selectedWeaponId,
             localTeam = selectedTeam,
             localShirtColor = selectedShirt,
-            persistentDeviceId = persistentDeviceId
+            persistentDeviceId = persistentDeviceId,
+            appContext = applicationContext
         )
         engine.listener = this
         OnlineSquadSession.engine = engine
         engine.createOnlineRoom(selectedMode)
 
-        bigCodeText.text = engine.roomCode
+        // Never show a fake code before server confirms LIVE!
+        bigCodeHeader.text = "CONNECTING TO 4G/5G CLOUD..."
+        bigCodeHeader.setTextColor(CyberPalette.NEON_GOLD)
+        bigCodeText.text = "..."
+        shareButtonsRow.visibility = View.GONE
         bigCodeCard.visibility = View.VISIBLE
-        statusLine.text = "OPENING 4G/5G ROOM [${engine.roomCode}]..."
+        statusLine.text = "CONNECTING TO 4G/5G CLOUD SERVER..."
         statusLine.setTextColor(CyberPalette.NEON_GOLD)
     }
 
     private fun joinCloudRoom(rawCode: String) {
         val code = rawCode.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
         if (code.length < 4) {
-            Toast.makeText(this, "Enter Host's 5-digit Room Code!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Enter Host's Room Code (e.g. E4829)!", Toast.LENGTH_SHORT).show()
             return
         }
         val nm = currentCallsign()
@@ -470,13 +479,14 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
             localWeaponId = WeaponRepository.selectedWeaponId,
             localTeam = selectedTeam,
             localShirtColor = selectedShirt,
-            persistentDeviceId = persistentDeviceId
+            persistentDeviceId = persistentDeviceId,
+            appContext = applicationContext
         )
         engine.listener = this
         OnlineSquadSession.engine = engine
         engine.joinOnlineRoom(code)
 
-        statusLine.text = "JOINING 4G/5G ROOM [$code]..."
+        statusLine.text = "CONNECTING & JOINING [${engine.roomCode}]..."
         statusLine.setTextColor(CyberPalette.NEON_GOLD)
     }
 
@@ -487,11 +497,20 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
 
     override fun onConnectionStatus(status: String, connected: Boolean) {
         runOnUiThread {
-            val code = OnlineSquadSession.engine?.roomCode ?: ""
-            statusLine.text = if (code.isNotEmpty()) "$status | CODE: $code" else status
-            statusLine.setTextColor(if (connected) CyberPalette.NEON_GREEN else CyberPalette.NEON_GOLD)
-            if (connected && OnlineSquadSession.engine?.isHost == true) {
-                bigCodeText.text = code
+            val eng = OnlineSquadSession.engine
+            statusLine.text = status
+            statusLine.setTextColor(
+                when {
+                    status.contains("NO INTERNET", true) -> CyberPalette.NEON_RED
+                    connected -> CyberPalette.NEON_GREEN
+                    else -> CyberPalette.NEON_GOLD
+                }
+            )
+            if (eng != null && eng.isHost && eng.isRoomLive && eng.roomCode.isNotEmpty()) {
+                bigCodeHeader.text = "ROOM LIVE! SHARE THIS EXACT CODE:"
+                bigCodeHeader.setTextColor(CyberPalette.NEON_GREEN)
+                bigCodeText.text = eng.roomCode
+                shareButtonsRow.visibility = View.VISIBLE
                 bigCodeCard.visibility = View.VISIBLE
             }
         }
@@ -501,9 +520,15 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
         runOnUiThread {
             val eng = OnlineSquadSession.engine ?: return@runOnUiThread
             selectedMode = try { MatchMode.valueOf(snapshot.mode) } catch (_: Exception) { MatchMode.TEAM_3V3 }
-            if (eng.isHost) {
+            if (eng.isHost && snapshot.roomCode.isNotEmpty()) {
+                bigCodeHeader.text = "ROOM LIVE! SHARE THIS EXACT CODE:"
+                bigCodeHeader.setTextColor(CyberPalette.NEON_GREEN)
                 bigCodeText.text = snapshot.roomCode
+                shareButtonsRow.visibility = View.VISIBLE
                 bigCodeCard.visibility = View.VISIBLE
+            } else if (!eng.isHost) {
+                statusLine.text = "JOINED ROOM [${snapshot.roomCode}] (${snapshot.players.size}/6) • PING ${eng.pingMs}ms"
+                statusLine.setTextColor(CyberPalette.NEON_GREEN)
             }
             renderPlayerSlotCards(snapshot.players)
 
@@ -514,7 +539,7 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
                 startMatchBtn.background = CyberPanelDrawable(CyberPalette.NEON_GREEN, CyberPalette.NEON_GREEN, 14f, 2f, false)
             } else {
                 startMatchBtn.isEnabled = false
-                startMatchBtn.text = "READY — WAITING FOR HOST TO START..."
+                startMatchBtn.text = "JOINED! WAITING FOR HOST TO START..."
                 startMatchBtn.setTextColor(CyberPalette.NEON_CYAN)
                 startMatchBtn.background = CyberPanelDrawable(CyberPalette.GLASS_DARK, CyberPalette.NEON_CYAN, 14f, 2f, false)
             }
@@ -549,7 +574,8 @@ class SquadLobbyActivity : AppCompatActivity(), CloudMatchListener {
     override fun onPingUpdated(pingMs: Int) {
         runOnUiThread {
             val code = OnlineSquadSession.engine?.roomCode ?: ""
-            statusLine.text = "4G/5G LIVE | ROOM [$code] | PING ${pingMs}ms"
+            statusLine.text = "JOINED [$code] • 4G/5G LIVE • PING ${pingMs}ms"
+            statusLine.setTextColor(CyberPalette.NEON_GREEN)
         }
     }
 

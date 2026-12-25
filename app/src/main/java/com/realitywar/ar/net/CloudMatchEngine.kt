@@ -1,5 +1,6 @@
 package com.realitywar.ar.net
 
+import android.content.Context
 import com.realitywar.ar.combat.MatchMode
 import com.realitywar.ar.combat.WeaponRepository
 import org.json.JSONArray
@@ -70,23 +71,27 @@ interface CloudMatchListener {
 }
 
 /**
- * Upgraded Zero-Hotspot 4G/5G Cloud Match Engine:
- * - Persistent deviceId eliminates duplicate ghost players when re-tapping Join.
- * - Auto-triggers onMatchStarted whenever STATE shows ACTIVE (friends NEVER get stuck in lobby!).
- * - Triple-burst START delivery + 320ms active tick for crisp hit/elimination sync.
+ * Bulletproof 4G/5G Online Elimination Match Engine (v8.1):
+ * - Permanent unified topic namespace `rw_live/{CODE}/...`
+ * - Host NEVER reveals a fake room code while offline: code (e.g. E4829 / H4829) is locked
+ *   to the EXACT connected broker cluster only AFTER CONNACK + SUBACK!
+ * - Client continuously retries JOIN every 1.0s until Host confirms localPlayerId in STATE!
+ * - Auto-launches AR Arena on STATE(ACTIVE) + triple-burst START so zero phones get stuck.
  */
 class CloudMatchEngine(
     private val localName: String,
     private val localWeaponId: String,
     private val localTeam: String,
     private val localShirtColor: ShirtColorTag,
-    persistentDeviceId: String? = null
+    persistentDeviceId: String? = null,
+    appContext: Context? = null
 ) {
     val localPlayerId: String = persistentDeviceId?.takeIf { it.isNotBlank() }
-        ?: ("P" + UUID.randomUUID().toString().replace("-", "").take(7))
+        ?: ("D" + UUID.randomUUID().toString().replace("-", "").take(7))
 
     @Volatile var isHost: Boolean = false; private set
     @Volatile var roomCode: String = ""; private set
+    @Volatile var isRoomLive: Boolean = false; private set
     @Volatile var matchMode: MatchMode = MatchMode.TEAM_3V3; private set
     @Volatile var phase: String = "LOBBY"; private set
     @Volatile var winnerText: String = ""; private set
@@ -94,9 +99,15 @@ class CloudMatchEngine(
     @Volatile var matchDurationSec: Int = 300; private set
     @Volatile var pingMs: Int = 0; private set
 
+    private var pendingHostDigits: String = ""
     private var matchStartMs: Long = 0L
+    private var clientConnectedAtMs: Long = 0L
     private var eventSeq: Long = 0L
     private var lastLaunchedRound: Int = -1
+    private var currentName: String = localName.ifBlank { "AGENT" }
+    private var currentTeam: String = localTeam
+    private var currentWeaponId: String = localWeaponId
+    private var currentShirt: ShirtColorTag = localShirtColor
 
     private val players = ConcurrentHashMap<String, CloudPlayer>()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
@@ -106,14 +117,16 @@ class CloudMatchEngine(
     @Volatile var listener: CloudMatchListener? = null
 
     private val relay = CloudMqttRelayClient(
-        clientId = "rw8_${localPlayerId}_${Random.nextInt(100, 999)}",
+        clientId = "rw81_${localPlayerId}_${Random.nextInt(100, 999)}",
+        appContext = appContext,
         onConnected = { brokerCode -> handleRelayConnected(brokerCode) },
+        onSubAck = { handleRelaySubAck() },
         onMessage = { topic, payload -> handleMqttMessage(topic, payload) },
         onStatusChanged = { status, ok -> listener?.onConnectionStatus(status, ok) }
     )
 
-    private fun hostTopic(code: String) = "rw8/${normalizeCode(code)}/h"
-    private fun broadcastTopic(code: String) = "rw8/${normalizeCode(code)}/b"
+    private fun hostTopic(code: String) = "rw_live/${normalizeCode(code)}/h"
+    private fun broadcastTopic(code: String) = "rw_live/${normalizeCode(code)}/b"
 
     private fun normalizeCode(raw: String): String {
         return raw.uppercase().replace(Regex("[^A-Z0-9]"), "")
@@ -147,6 +160,7 @@ class CloudMatchEngine(
 
     fun createOnlineRoom(mode: MatchMode) {
         isHost = true
+        isRoomLive = false
         matchMode = mode
         phase = "LOBBY"
         winnerText = ""
@@ -154,15 +168,17 @@ class CloudMatchEngine(
         lastLaunchedRound = -1
         players.clear()
 
-        roomCode = Random.nextInt(10000, 99999).toString()
+        // Generate 4 random digits; broker prefix ('E', 'H', or 'M') is locked ONLY after real connection!
+        pendingHostDigits = Random.nextInt(1000, 9999).toString()
+        roomCode = ""
 
-        val assignedTeam = if (mode == MatchMode.TEAM_3V3) localTeam else "FFA"
+        val assignedTeam = if (mode == MatchMode.TEAM_3V3) currentTeam else "FFA"
         players[localPlayerId] = CloudPlayer(
             id = localPlayerId,
-            name = localName.ifBlank { "HOST" },
+            name = currentName,
             team = assignedTeam,
-            weaponId = localWeaponId,
-            shirtColor = localShirtColor.name,
+            weaponId = currentWeaponId,
+            shirtColor = currentShirt.name,
             hp = 500,
             maxHp = 500,
             alive = true,
@@ -174,63 +190,76 @@ class CloudMatchEngine(
 
     fun joinOnlineRoom(inputCode: String) {
         isHost = false
+        isRoomLive = false
         val cleaned = normalizeCode(inputCode)
-        roomCode = cleaned
         phase = "LOBBY"
         winnerText = ""
         lastLaunchedRound = -1
         players.clear()
 
-        val brokerCode: Char = if (cleaned.isNotEmpty() && cleaned[0] in listOf('E', 'H', 'M')) {
-            cleaned[0]
+        // If user entered a valid broker prefix (E4829 / H4829 / M4829), lock to that EXACT server!
+        // If user typed only digits (4829), default to 'E' (EMQX) and prepend 'E' if 4 digits.
+        val brokerCode: Char
+        if (cleaned.isNotEmpty() && cleaned[0] in listOf('E', 'H', 'M')) {
+            brokerCode = cleaned[0]
+            roomCode = cleaned
         } else {
-            'E'
+            brokerCode = 'E'
+            roomCode = if (cleaned.length == 4) "E$cleaned" else cleaned
         }
         relay.connect(forceBrokerCode = brokerCode)
     }
 
     private fun handleRelayConnected(brokerCode: Char) {
         if (isHost) {
-            if (brokerCode != 'E' && !roomCode.startsWith(brokerCode)) {
-                roomCode = "$brokerCode$roomCode"
+            // Lock this Host permanently to the connected broker so roomCode NEVER mutates mid-match!
+            if (roomCode.isEmpty()) {
+                roomCode = "$brokerCode$pendingHostDigits"
             }
+            relay.lockCurrentBroker(brokerCode)
             relay.subscribe(hostTopic(roomCode))
             relay.subscribe(broadcastTopic(roomCode))
             startHostTickLoop()
-            broadcastRoomState()
         } else {
+            clientConnectedAtMs = System.currentTimeMillis()
             relay.subscribe(broadcastTopic(roomCode))
-            sendJoinPacket()
-            // Re-send JOIN once after 700ms so lobby snapshot arrives immediately
-            scheduler.schedule({ if (!isHost && relay.isConnected()) sendJoinPacket() }, 700, TimeUnit.MILLISECONDS)
             startClientHeartbeatLoop()
         }
     }
 
+    private fun handleRelaySubAck() {
+        if (isHost) {
+            isRoomLive = true
+            listener?.onConnectionStatus("ROOM [$roomCode] LIVE ON 4G/5G!", true)
+            broadcastRoomState()
+        } else {
+            // Subscription is guaranteed live on broker — send JOIN now!
+            sendJoinPacket()
+        }
+    }
+
     fun updateLocalLobbyChoices(name: String, team: String, weaponId: String, shirt: ShirtColorTag) {
+        currentName = name.ifBlank { "AGENT" }
+        currentTeam = team
+        currentWeaponId = weaponId
+        currentShirt = shirt
         val safeTeam = if (matchMode == MatchMode.TEAM_3V3) team else "FFA"
+
         if (isHost) {
             players[localPlayerId]?.apply {
-                this.name = name.ifBlank { "HOST" }
+                this.name = currentName
                 this.team = safeTeam
                 this.weaponId = weaponId
                 this.shirtColor = shirt.name
             }
-            broadcastRoomState()
-        } else {
-            val json = JSONObject()
-                .put("t", "JOIN")
-                .put("id", localPlayerId)
-                .put("n", name.ifBlank { "AGENT" })
-                .put("tm", safeTeam)
-                .put("w", weaponId)
-                .put("sc", shirt.name)
-            relay.publish(hostTopic(roomCode), json.toString())
+            if (roomCode.isNotEmpty()) broadcastRoomState()
+        } else if (roomCode.isNotEmpty() && relay.isConnected()) {
+            sendJoinPacket()
         }
     }
 
     fun startMatchAsHost() {
-        if (!isHost) return
+        if (!isHost || roomCode.isEmpty()) return
         phase = "ACTIVE"
         winnerText = ""
         matchStartMs = System.currentTimeMillis()
@@ -250,11 +279,10 @@ class CloudMatchEngine(
             .put("r", roundNumber)
             .toString()
 
-        // Triple-burst START so zero clients ever miss match launch on 4G/5G!
         relay.publish(broadcastTopic(roomCode), startPkt)
         broadcastRoomState()
         scheduler.schedule({ if (phase == "ACTIVE") { relay.publish(broadcastTopic(roomCode), startPkt); broadcastRoomState() } }, 250, TimeUnit.MILLISECONDS)
-        scheduler.schedule({ if (phase == "ACTIVE") { relay.publish(broadcastTopic(roomCode), startPkt); broadcastRoomState() } }, 600, TimeUnit.MILLISECONDS)
+        scheduler.schedule({ if (phase == "ACTIVE") { relay.publish(broadcastTopic(roomCode), startPkt); broadcastRoomState() } }, 650, TimeUnit.MILLISECONDS)
 
         listener?.onMatchStarted(matchMode)
     }
@@ -285,40 +313,56 @@ class CloudMatchEngine(
     }
 
     private fun sendJoinPacket() {
+        if (roomCode.isEmpty() || !relay.isConnected()) return
         val json = JSONObject()
             .put("t", "JOIN")
             .put("id", localPlayerId)
-            .put("n", localName.ifBlank { "AGENT" })
-            .put("tm", localTeam)
-            .put("w", localWeaponId)
-            .put("sc", localShirtColor.name)
+            .put("n", currentName)
+            .put("tm", currentTeam)
+            .put("w", currentWeaponId)
+            .put("sc", currentShirt.name)
         relay.publish(hostTopic(roomCode), json.toString())
     }
 
+    /**
+     * CRITICAL FIX: Continuously re-sends JOIN every 1.0s until Host confirms this phone
+     * inside STATE! Once confirmed in roster, switches to lightweight PING heartbeats.
+     */
     private fun startClientHeartbeatLoop() {
         clientHbFuture?.cancel(true)
         clientHbFuture = scheduler.scheduleAtFixedRate({
-            if (!isHost && relay.isConnected()) {
+            if (isHost || !relay.isConnected() || roomCode.isEmpty()) return@scheduleAtFixedRate
+            val joinedConfirmed = players.containsKey(localPlayerId)
+            if (!joinedConfirmed) {
+                sendJoinPacket()
+                val waitedSec = (System.currentTimeMillis() - clientConnectedAtMs) / 1000L
+                if (waitedSec >= 6L) {
+                    listener?.onConnectionStatus(
+                        "CLOUD LIVE — WAITING FOR HOST [$roomCode] (Check exact code & v8.1!)",
+                        false
+                    )
+                }
+            } else {
                 val hb = JSONObject()
                     .put("t", "PING")
                     .put("id", localPlayerId)
                     .put("ts", System.currentTimeMillis())
                 relay.publish(hostTopic(roomCode), hb.toString())
             }
-        }, 900, 1500, TimeUnit.MILLISECONDS)
+        }, 400, 1000, TimeUnit.MILLISECONDS)
     }
 
     private fun startHostTickLoop() {
         hostTickFuture?.cancel(true)
         hostTickFuture = scheduler.scheduleAtFixedRate({
-            if (!isHost || !relay.isConnected()) return@scheduleAtFixedRate
+            if (!isHost || !relay.isConnected() || roomCode.isEmpty()) return@scheduleAtFixedRate
             val now = System.currentTimeMillis()
 
             if (phase == "LOBBY") {
                 val it = players.entries.iterator()
                 while (it.hasNext()) {
                     val e = it.next()
-                    if (!e.value.isHost && now - e.value.lastSeenMs > 12_000L) {
+                    if (!e.value.isHost && now - e.value.lastSeenMs > 15_000L) {
                         it.remove()
                     }
                 }
@@ -332,7 +376,7 @@ class CloudMatchEngine(
             }
 
             broadcastRoomState()
-        }, 300, 350, TimeUnit.MILLISECONDS)
+        }, 350, 400, TimeUnit.MILLISECONDS)
     }
 
     private fun handleMqttMessage(topic: String, payload: String) {
@@ -454,17 +498,11 @@ class CloudMatchEngine(
 
         val seq = ++eventSeq
         val dmgJson = JSONObject()
-            .put("t", "DMG")
-            .put("seq", seq)
-            .put("a", attacker.id)
-            .put("an", attacker.name)
-            .put("tg", target.id)
-            .put("tn", target.name)
-            .put("d", damage)
-            .put("hp", target.hp)
-            .put("z", zone)
-            .put("el", eliminated)
-            .put("w", weapon.id)
+            .put("t", "DMG").put("seq", seq)
+            .put("a", attacker.id).put("an", attacker.name)
+            .put("tg", target.id).put("tn", target.name)
+            .put("d", damage).put("hp", target.hp)
+            .put("z", zone).put("el", eliminated).put("w", weapon.id)
         relay.publish(broadcastTopic(roomCode), dmgJson.toString())
 
         if (eliminated) {
@@ -512,16 +550,17 @@ class CloudMatchEngine(
     private fun finishMatch(winText: String) {
         phase = "OVER"
         winnerText = winText
-        val over = JSONObject().put("t", "OVER").put("win", winText)
-        relay.publish(broadcastTopic(roomCode), over.toString())
+        relay.publish(broadcastTopic(roomCode), JSONObject().put("t", "OVER").put("win", winText).toString())
         broadcastRoomState()
     }
 
     private fun broadcastFeed(msg: String) {
+        if (roomCode.isEmpty()) return
         relay.publish(broadcastTopic(roomCode), JSONObject().put("t", "FEED").put("m", msg).toString())
     }
 
     private fun broadcastRoomState() {
+        if (roomCode.isEmpty()) return
         val arr = JSONArray()
         for (p in players.values) {
             arr.put(
@@ -591,6 +630,7 @@ class CloudMatchEngine(
                 val r = json.optInt("r", 1)
                 roundNumber = r
                 val timeLeft = json.optInt("tl", matchDurationSec)
+                isRoomLive = true
 
                 if (!isHost) {
                     val arr = json.optJSONArray("pl") ?: JSONArray()
@@ -616,8 +656,6 @@ class CloudMatchEngine(
                     }
                     players.keys.retainAll(seenIds)
 
-                    // CRITICAL FIX: If client missed the START packet or joined mid-start,
-                    // automatically launch into AR Arena as soon as STATE reports ACTIVE!
                     if (phase == "ACTIVE" && lastLaunchedRound != r) {
                         lastLaunchedRound = r
                         listener?.onMatchStarted(matchMode)
@@ -657,6 +695,7 @@ class CloudMatchEngine(
     }
 
     fun shutdown() {
+        isRoomLive = false
         hostTickFuture?.cancel(true)
         clientHbFuture?.cancel(true)
         relay.disconnect()

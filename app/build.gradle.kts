@@ -4,7 +4,7 @@ plugins {
 }
 
 val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-val computedVersionCode = 800 + ciRunNumber
+val computedVersionCode = 810 + ciRunNumber
 
 android {
     namespace = "com.realitywar.ar"
@@ -15,7 +15,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = computedVersionCode
-        versionName = "8.0.$ciRunNumber-tactical-ar"
+        versionName = "8.1.$ciRunNumber-netpro"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
