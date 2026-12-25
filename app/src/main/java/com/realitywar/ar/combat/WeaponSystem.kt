@@ -2,6 +2,11 @@ package com.realitywar.ar.combat
 
 import com.realitywar.ar.data.PlayerProfile
 
+enum class MatchMode(val label: String) {
+    TEAM_3V3("TEAM BATTLE 3v3"),
+    FFA("FREE-FOR-ALL (INDIVIDUAL)")
+}
+
 enum class WeaponRangeClass(val badge: String) {
     SHORT("SHORT RANGE"),
     MID("MID RANGE"),
@@ -52,9 +57,13 @@ data class WeaponSpec(
     val barrelWidthScale: Float,
     val dmgStat: Int,
     val rofStat: Int,
-    val rangeStat: Int
+    val rangeStat: Int,
+    val adsZoomLabel: String = "2X HOLO"
 ) {
     val fireIntervalSec: Float get() = 1f / fireRatePerSec
+    val fireIntervalMs: Long get() = (fireIntervalSec * 1000f).toLong().coerceAtLeast(60L)
+    val damage: Int get() = (damagePerPellet * pelletsPerShot).coerceAtMost(185)
+    val rangeMeters: Float get() = maxRangeMeters
 }
 
 object SkinRepository {
@@ -115,7 +124,6 @@ object SkinRepository {
     var activeSkinId: String = "default_evo"
 
     fun getActive(): WeaponSkin = skins.find { it.id == activeSkinId } ?: skins.first()
-
     fun getById(id: String): WeaponSkin = skins.find { it.id == id } ?: skins.first()
 }
 
@@ -126,41 +134,42 @@ object WeaponRepository {
             name = "AETHER-X9 PULSE",
             evoTitle = "EVO CYBER-ASSAULT",
             rangeClass = WeaponRangeClass.MID,
-            description = "Balanced alien plasma assault rifle. High precision auto-fire with evolving twin magnetic rails.",
-            damagePerPellet = 42,
+            description = "Precision full-auto laser rifle with crisp recoil control and evolving twin magnetic rails.",
+            damagePerPellet = 48,
             pelletsPerShot = 1,
-            spreadAngleRad = 0.008f,
+            spreadAngleRad = 0.006f,
             fireRatePerSec = 6.8f,
-            maxRangeMeters = 40f,
-            magSize = 28,
-            reloadSeconds = 1.25f,
+            maxRangeMeters = 42f,
+            magSize = 30,
+            reloadSeconds = 1.2f,
             autoFire = true,
-            recoilKick = 0.045f,
+            recoilKick = 0.042f,
             primaryR = 0.0f,
             primaryG = 0.95f,
             primaryB = 1.0f,
             accentHex = "#00F0FF",
             barrelLengthScale = 1.05f,
             barrelWidthScale = 1.0f,
-            dmgStat = 68,
-            rofStat = 75,
-            rangeStat = 76
+            dmgStat = 70,
+            rofStat = 76,
+            rangeStat = 78,
+            adsZoomLabel = "2X RED-DOT"
         ),
         WeaponSpec(
             id = "nova_scatter",
             name = "NOVA-SCATTER MK4",
             evoTitle = "EVO INFERNO CANNON",
             rangeClass = WeaponRangeClass.SHORT,
-            description = "Brutal short-range 5-beam plasma shotgun. Annihilates close drones and enemy avatars in 1-2 blasts.",
+            description = "Devastating short-range 5-beam plasma shotgun. Shreds close targets in 2-3 blasts.",
             damagePerPellet = 34,
             pelletsPerShot = 5,
-            spreadAngleRad = 0.085f,
-            fireRatePerSec = 1.55f,
-            maxRangeMeters = 16f,
+            spreadAngleRad = 0.080f,
+            fireRatePerSec = 1.6f,
+            maxRangeMeters = 18f,
             magSize = 8,
-            reloadSeconds = 1.55f,
+            reloadSeconds = 1.45f,
             autoFire = false,
-            recoilKick = 0.11f,
+            recoilKick = 0.105f,
             primaryR = 1.0f,
             primaryG = 0.34f,
             primaryB = 0.08f,
@@ -168,49 +177,51 @@ object WeaponRepository {
             barrelLengthScale = 0.82f,
             barrelWidthScale = 1.45f,
             dmgStat = 96,
-            rofStat = 32,
-            rangeStat = 35
+            rofStat = 34,
+            rangeStat = 38,
+            adsZoomLabel = "1.5X CHOKE"
         ),
         WeaponSpec(
             id = "hyperion_v7",
             name = "HYPERION-V7 VOLT",
             evoTitle = "EVO PHANTOM SHREDDER",
             rangeClass = WeaponRangeClass.RAPID,
-            description = "Hyper-velocity submachine laser. Extreme fire rate melts shields and tracks fast Phantom Dodgers.",
-            damagePerPellet = 23,
+            description = "Ultra-fast submachine laser built for tracking sprinting and dodging enemies.",
+            damagePerPellet = 28,
             pelletsPerShot = 1,
-            spreadAngleRad = 0.022f,
-            fireRatePerSec = 12.2f,
-            maxRangeMeters = 26f,
+            spreadAngleRad = 0.018f,
+            fireRatePerSec = 11.8f,
+            maxRangeMeters = 28f,
             magSize = 44,
-            reloadSeconds = 1.05f,
+            reloadSeconds = 1.0f,
             autoFire = true,
-            recoilKick = 0.032f,
+            recoilKick = 0.028f,
             primaryR = 0.85f,
             primaryG = 0.18f,
             primaryB = 1.0f,
             accentHex = "#D946EF",
             barrelLengthScale = 0.74f,
             barrelWidthScale = 0.92f,
-            dmgStat = 52,
+            dmgStat = 56,
             rofStat = 98,
-            rangeStat = 58
+            rangeStat = 60,
+            adsZoomLabel = "1.5X REFLEX"
         ),
         WeaponSpec(
             id = "chronos_rail",
             name = "CHRONOS RAIL-01",
             evoTitle = "EVO SOLAR RAILGUN",
             rangeClass = WeaponRangeClass.LONG,
-            description = "Long-range hyper-rail sniper. Fires a blinding solar-gold beam capable of devastating boss cores.",
-            damagePerPellet = 165,
+            description = "Long-range solar rail sniper. 175 base damage — brutal 288 damage on live headshots!",
+            damagePerPellet = 175,
             pelletsPerShot = 1,
             spreadAngleRad = 0.001f,
-            fireRatePerSec = 0.95f,
-            maxRangeMeters = 75f,
+            fireRatePerSec = 1.0f,
+            maxRangeMeters = 80f,
             magSize = 6,
-            reloadSeconds = 1.75f,
+            reloadSeconds = 1.65f,
             autoFire = false,
-            recoilKick = 0.13f,
+            recoilKick = 0.125f,
             primaryR = 1.0f,
             primaryG = 0.84f,
             primaryB = 0.12f,
@@ -218,17 +229,20 @@ object WeaponRepository {
             barrelLengthScale = 1.48f,
             barrelWidthScale = 0.85f,
             dmgStat = 100,
-            rofStat = 22,
-            rangeStat = 100
+            rofStat = 24,
+            rangeStat = 100,
+            adsZoomLabel = "4X SNIPER"
         )
     )
+
+    val all: List<WeaponSpec> get() = weapons
 
     @Volatile
     var selectedWeaponId: String = weapons.first().id
 
     fun getSelected(): WeaponSpec = weapons.find { it.id == selectedWeaponId } ?: weapons.first()
-
     fun getById(id: String): WeaponSpec = weapons.find { it.id == id } ?: weapons.first()
+    fun byId(id: String): WeaponSpec = getById(id)
 
     fun cycleNext(): WeaponSpec {
         val idx = weapons.indexOfFirst { it.id == selectedWeaponId }.coerceAtLeast(0)

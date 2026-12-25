@@ -1,7 +1,8 @@
-# BUG TRACKER - v5.0 CYBER-OPS REMASTER
+# BUG TRACKER — v7.0 LIVE VISION OVERHAUL
 
-| ID | Issue Reported on Vivo V2338 | Root Cause | Resolution | Status |
+| ID | Real-Device Playtest Failure | Root Cause | v7.0 Resolution | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| BUG-06 | Robots barely visible / invisible in AR | DEPTH16 top-3 confidence bits unmasked causing `alpha *= 0.14`, dark 0.28 base shading, small 0.27m radius | Fixed 13-bit DEPTH16 mask + X-ray 0.42 alpha, built 3D directional-lit bright metallic multi-part Cyber-Robots (2x size), added 2D screen-space targeting brackets + HP bars + off-screen arrows, set Depth Occlusion default OFF | FIXED |
-| BUG-07 | UI looked flat / fake with raw audit text on Main Menu | Material flat buttons + Hardware Audit taking 45% of Main Menu | Created `CyberMatrixBackgroundView` (animated neon green/cyan digital rain + radar), chamfered `CyberPanelDrawable`, `EvoWeaponHoloPreviewView`, moved Hardware Audit into `SettingsActivity` | FIXED |
-| BUG-08 | Multiplayer Lobby confusing + detected dummy IP `192.0.0.2` (`NET: DISCONNECTED`) | Cellular 464XLAT `192.0.0.2` matched IPv4 scan; users had to type raw IPs | Filtered out `192.0.0.x`/rmnet/clat IPs; created `RoomCodeCodec` encoding Host LAN IP into a 6-char shareable Room Code + Copy/WhatsApp Share + clean 2-tab Create/Join Lobby | FIXED |
+| BUG-09 | Multiplayer required Hotspot / same Wi-Fi | Embedded LAN WebSocket server required private LAN IP | Replaced with pure-Kotlin MQTT-over-WSS 4G/5G Cloud Relay (`CloudMqttRelayClient`) + 5-digit Room Code | FIXED |
+| BUG-10 | Friend appeared as frozen robot; live running/ducking not captured | Shared AR pose-only avatars could not track real human bodies | Integrated on-device MediaPipe 33-Joint `PoseLandmarker` (`LiveHumanVisionTracker`) tracking up to 5 real moving friends at 60Hz predicted overlay | FIXED |
+| BUG-11 | Players kept respawning after dying | 3-second auto-respawn loop active | Implemented strict No-Respawn Elimination (500 HP, 1 Life -> Eliminated Spectator -> Last Survivor/Team Victory + 1-Tap Rematch) | FIXED |
+| BUG-12 | Giant 3D blood cubes ("blood atoms") blocked vision; no crisp damage numbers | Oversized 3D octahedron particles spawned in camera view | Deleted 3D blood cubes; built `CombatVfxOverlayView` with crisp black-outlined PUBG/FF floating damage/headshot numbers & clean non-blocking blood impact spray | FIXED |

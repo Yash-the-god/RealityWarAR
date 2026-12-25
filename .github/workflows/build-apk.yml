@@ -11,7 +11,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -19,42 +18,54 @@ jobs:
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
           java-version: '17'
+          distribution: 'temurin'
 
-      - name: Restore Persistent Signing Keystore
+      - name: Download MediaPipe Pose Landmarker Lite Model (On-Device 45 FPS)
+        run: |
+          mkdir -p app/src/main/assets
+          MODEL_PATH="app/src/main/assets/pose_landmarker_lite.task"
+          curl -fSL "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task" -o "$MODEL_PATH" \
+            || curl -fSL "https://huggingface.co/litert-community/MediaPipe-PoseLandmarker-Lite/resolve/main/pose_landmarker_lite.task" -o "$MODEL_PATH"
+          ls -lh "$MODEL_PATH"
+          test -s "$MODEL_PATH"
+
+      - name: Decode permanent release keystore
         env:
           SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
         run: |
           if [ -z "$SIGNING_KEYSTORE_B64" ]; then
-            echo "::error::SIGNING_KEYSTORE_B64 secret missing! Follow Step 4 & Step 5 in PHASE_1_STEP_BY_STEP_GUIDE.md so future APK builds can update directly without uninstalling."
+            echo "::error::SIGNING_KEYSTORE_B64 secret missing!"
             exit 1
           fi
-          echo "$SIGNING_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > app/realitywar.p12
-          keytool -list -keystore app/realitywar.p12 -storetype PKCS12 -storepass RealityWarAR2026 >/dev/null
-          echo "Persistent signing keystore verified successfully!"
+          echo "$SIGNING_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/realitywar.p12"
+          keytool -list -keystore "$RUNNER_TEMP/realitywar.p12" -storetype PKCS12 -storepass RealityWarAR2026 >/dev/null
+          echo "Permanent keystore verified!"
 
-      - name: Set up Gradle 8.11.1
+      - name: Setup Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
 
-      - name: Build Signed APK (Auto Version #${{ github.run_number }})
-        run: gradle assembleDebug --stacktrace
+      - name: Build Signed Release APK (v7.0.${{ github.run_number }})
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/realitywar.p12
+          KEYSTORE_PASSWORD: RealityWarAR2026
+          KEY_ALIAS: realitywar
+          KEY_PASSWORD: RealityWarAR2026
+        run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Publish Direct APK to GitHub Releases (No ZIP)
+      - name: Publish Direct APK to GitHub Releases (No ZIP, In-Place Update)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk RealityWarAR.apk
-          TITLE="Reality War AR — Build #${{ github.run_number }}"
-          NOTES="Direct APK Download (No ZIP required!). Tap **RealityWarAR.apk** below to install or update directly without uninstalling. Version: 1.0.${{ github.run_number }}-phase1"
-
+          cp app/build/outputs/apk/release/app-release.apk RealityWarAR.apk
+          ls -lh RealityWarAR.apk
+          TITLE="Reality War AR v7.0.${{ github.run_number }} — Live Vision & 4G/5G Online"
+          NOTES="Direct APK Update (No ZIP, No Uninstall!). Features: Live Real-Human Body & Motion Tracking (MediaPipe), Zero-Hotspot 4G/5G Online Multiplayer (5-Digit Room Code), Strict No-Respawn Elimination (500 HP), PUBG/FF Floating Damage Numbers, Clean Blood Spray & ADS Scope."
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest RealityWarAR.apk --clobber
             gh release edit latest --title "$TITLE" --notes "$NOTES"
           else
-            gh release create latest RealityWarAR.apk \
-              --title "$TITLE" \
-              --notes "$NOTES"
+            gh release create latest RealityWarAR.apk --title "$TITLE" --notes "$NOTES"
           fi

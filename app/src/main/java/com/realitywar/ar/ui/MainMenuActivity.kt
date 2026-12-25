@@ -209,9 +209,9 @@ class MainMenuActivity : AppCompatActivity() {
 
         val mpCard = CyberWidgets.createActionCard(
             context = this,
-            tag = "MODE 02  |  2-6 FRIENDS  |  ROOM CODE",
+            tag = "MODE 02  |  4G/5G ONLINE (NO HOTSPOT)  |  NO RESPAWN",
             title = "MULTIPLAYER SQUAD (TEAM 3v3 & FFA)",
-            subtitle = "Create Room Code & Share  •  Join Friend's Code Instantly",
+            subtitle = "Live Real-Human Motion Tracking  •  5-Digit Code  •  500 HP",
             accentColor = CyberPalette.NEON_CYAN
         ) {
             requireCameraThen {
