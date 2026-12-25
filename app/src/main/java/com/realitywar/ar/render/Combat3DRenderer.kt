@@ -8,6 +8,7 @@ import com.realitywar.ar.combat.ExplosionEffect
 import com.realitywar.ar.combat.LaserBeam
 import com.realitywar.ar.combat.PlasmaBolt
 import com.realitywar.ar.combat.TeamSide
+import com.realitywar.ar.combat.Vec3
 import com.realitywar.ar.combat.WeaponSpec
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -141,7 +142,8 @@ class Combat3DRenderer {
         recoil: Float,
         muzzleFlashTimer: Float,
         isReloading: Boolean,
-        dt: Float
+        dt: Float,
+        sharedOriginBeacon: Vec3? = null
     ) {
         animTime += dt
         val spinAngle = (animTime * 120f) % 360f
@@ -152,6 +154,12 @@ class Combat3DRenderer {
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glEnableVertexAttribArray(posAttr)
 
+        // 0. Draw Shared AR Spatial Calibration Origin Beacon (if calibrated in multiplayer)
+        if (sharedOriginBeacon != null) {
+            drawCalibrationBeacon(sharedOriginBeacon, spinAngle)
+        }
+
+        // 1. Draw World Entities (Drones & 3D Squad / Live Multiplayer Avatars)
         for (u in units) {
             if (!u.isAlive) continue
             if (u.archetype == EnemyArchetype.SQUAD_AVATAR) {
@@ -161,6 +169,7 @@ class Combat3DRenderer {
             }
         }
 
+        // 2. Draw 3D Laser Beams
         GLES20.glUniformMatrix4fv(mvpUniform, 1, false, vpMatrix, 0)
         for (l in lasers) {
             val alpha = (l.life / l.maxLife).coerceIn(0f, 1f)
@@ -173,6 +182,7 @@ class Combat3DRenderer {
             GLES20.glDrawArrays(GLES20.GL_LINES, 0, 2)
         }
 
+        // 3. Draw Flying Enemy Plasma Bolts
         for (b in bolts) {
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, b.pos.x, b.pos.y, b.pos.z)
@@ -186,6 +196,7 @@ class Combat3DRenderer {
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, octaVertexCount)
         }
 
+        // 4. Draw 3D Shockwave Explosions
         for (e in explosions) {
             val progress = 1f - (e.life / e.maxLife).coerceIn(0f, 1f)
             val scale = if (e.isKill) 0.16f + progress * 0.95f else 0.08f + progress * 0.30f
@@ -204,11 +215,37 @@ class Combat3DRenderer {
             GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, ringVertexCount)
         }
 
+        // 5. Draw 3D First-Person Futuristic EVO LASER GUN Viewmodel
         GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
         drawFirstPersonEvoWeapon(projMatrix, weapon, evoLevel, recoil, muzzleFlashTimer, isReloading, spinAngle)
 
         GLES20.glDisableVertexAttribArray(posAttr)
         GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    private fun drawCalibrationBeacon(pos: Vec3, spinAngle: Float) {
+        // Horizontal ground ring
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, pos.x, pos.y, pos.z)
+        Matrix.rotateM(modelMatrix, 0, spinAngle * 0.8f, 0f, 1f, 0f)
+        Matrix.scaleM(modelMatrix, 0, 0.25f, 0.25f, 0.25f)
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
+        GLES20.glLineWidth(5f)
+        GLES20.glUniform4f(colorUniform, 0.0f, 1.0f, 0.72f, 0.85f)
+        ringBuffer.position(0)
+        GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, ringBuffer)
+        GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, ringVertexCount)
+
+        // Vertical holographic pillar line
+        GLES20.glUniformMatrix4fv(mvpUniform, 1, false, vpMatrix, 0)
+        GLES20.glLineWidth(4f)
+        GLES20.glUniform4f(colorUniform, 0.0f, 0.95f, 1.0f, 0.55f)
+        lineBuffer.position(0)
+        lineBuffer.put(floatArrayOf(pos.x, pos.y, pos.z, pos.x, pos.y + 0.9f, pos.z))
+        lineBuffer.position(0)
+        GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, lineBuffer)
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, 2)
     }
 
     private fun drawAiDrone(u: CombatUnit, spinAngle: Float) {
@@ -272,26 +309,38 @@ class Combat3DRenderer {
             else -> Triple(1.0f, 0.68f, 0.08f)
         }
 
+        // Armor Torso
         drawWorldCube(
-            u.pos.x, u.pos.y - 0.05f, u.pos.z,
-            0.34f, 0.48f, 0.22f,
+            u.pos.x, u.pos.y - 0.12f, u.pos.z,
+            0.38f, 0.54f, 0.24f,
             if (u.hitFlash > 0.1f) 1f else tr * 0.35f,
             if (u.hitFlash > 0.1f) 1f else tg * 0.35f,
-            if (u.hitFlash > 0.1f) 1f else tb * 0.40f,
+            if (u.hitFlash > 0.1f) 1f else tb * 0.42f,
             0.90f
         )
+        // Cyber Helmet
         drawWorldCube(
-            u.pos.x, u.pos.y + 0.32f, u.pos.z,
-            0.22f, 0.22f, 0.22f,
-            tr, tg, tb, 0.95f
+            u.pos.x, u.pos.y + 0.28f, u.pos.z,
+            0.24f, 0.24f, 0.24f,
+            if (u.hitFlash > 0.1f) 1f else tr,
+            if (u.hitFlash > 0.1f) 1f else tg,
+            if (u.hitFlash > 0.1f) 1f else tb,
+            0.95f
         )
+        // Shoulder Energy Pauldrons
+        drawWorldCube(
+            u.pos.x, u.pos.y + 0.08f, u.pos.z,
+            0.54f, 0.12f, 0.26f,
+            tr, tg, tb, 0.85f
+        )
+        // Floating Health Halo Ring
         Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, u.pos.x, u.pos.y, u.pos.z)
+        Matrix.translateM(modelMatrix, 0, u.pos.x, u.pos.y + 0.50f, u.pos.z)
         Matrix.rotateM(modelMatrix, 0, spinAngle, 0f, 1f, 0f)
-        Matrix.scaleM(modelMatrix, 0, 0.34f, 0.34f, 0.34f)
+        Matrix.scaleM(modelMatrix, 0, 0.22f, 0.22f, 0.22f)
         Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
         GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
-        GLES20.glLineWidth(5f)
+        GLES20.glLineWidth(6f)
         val hpRatio = (u.hp.toFloat() / u.maxHp.coerceAtLeast(1)).coerceIn(0f, 1f)
         GLES20.glUniform4f(colorUniform, 1f - hpRatio, hpRatio, 0.3f, 0.95f)
         ringBuffer.position(0)

@@ -1,5 +1,6 @@
-# NEXT ACTION - BUILD #2
+# NEXT ACTION - BUILD #3 (PROGRESSION + GRAPHICS PROFILES + PRACTICE RANGE + DEPTH OCCLUSION)
 
-1. Embedded Android LAN WebSocket Host (play with friends on Hotspot without internet) + Free Cloud WebSocket Server for online 4-digit Room Codes.
-2. Shared AR Spatial Origin Calibration workflow between 2-6 phones.
-3. Live 20Hz PvP player avatar pose sync, server-validated laser hits, 500 HP sync, Team 3v3 & FFA scoreboard.
+1. Persistent Player Profile (Callsign, Level, XP, Total Kills, Accuracy, Match History, Unlockable Evo Weapon Skins).
+2. Graphics & Thermal Profiles (Low / Balanced / High / Adaptive FPS scaler tuned for Vivo V2338 5.3GB RAM).
+3. Dedicated Practice Range (Static & Moving Targets, Sensitivity Slider, Aim & Sensor Calibration).
+4. ARCore Depth API real-world occlusion shader where supported, with automatic fallback.
