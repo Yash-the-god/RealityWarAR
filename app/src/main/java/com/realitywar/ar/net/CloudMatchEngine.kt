@@ -22,12 +22,12 @@ enum class ShirtColorTag(val label: String) {
 data class CloudPlayer(
     val id: String,
     var name: String,
-    var team: String,       // "BLUE", "RED", "FFA"
+    var team: String,
     var weaponId: String,
-    var shirtColor: String, // ShirtColorTag.name
+    var shirtColor: String,
     var hp: Int = 500,
     var maxHp: Int = 500,
-    var alive: Boolean = true, // STRICT ELIMINATION: false = OUT until Rematch!
+    var alive: Boolean = true,
     var kills: Int = 0,
     var headshots: Int = 0,
     var damageDealt: Int = 0,
@@ -44,15 +44,15 @@ data class CloudDamageEvent(
     val targetName: String,
     val damage: Int,
     val remainingHp: Int,
-    val zone: String,     // "HEAD", "CHEST", "LIMB"
+    val zone: String,
     val eliminated: Boolean,
     val weaponId: String
 )
 
 data class CloudRoomSnapshot(
     val roomCode: String,
-    val mode: String,         // MatchMode.name
-    val phase: String,        // "LOBBY", "ACTIVE", "OVER"
+    val mode: String,
+    val phase: String,
     val winnerText: String,
     val timeLeftSec: Int,
     val roundNumber: Int,
@@ -70,19 +70,20 @@ interface CloudMatchListener {
 }
 
 /**
- * Online 2-6 Player Cloud Match Controller (4G/5G/Wi-Fi, ZERO HOTSPOT).
- * - Host runs authoritative Elimination rules (500 HP, NO RESPAWN — 0 HP = Eliminated!).
- * - All clients sync over lightweight MQTT-over-WSS topics:
- *     rw7/{CODE}/h  (Clients -> Host commands)
- *     rw7/{CODE}/b  (Host -> All Room broadcasts)
+ * Upgraded Zero-Hotspot 4G/5G Cloud Match Engine:
+ * - Persistent deviceId eliminates duplicate ghost players when re-tapping Join.
+ * - Auto-triggers onMatchStarted whenever STATE shows ACTIVE (friends NEVER get stuck in lobby!).
+ * - Triple-burst START delivery + 320ms active tick for crisp hit/elimination sync.
  */
 class CloudMatchEngine(
     private val localName: String,
     private val localWeaponId: String,
     private val localTeam: String,
-    private val localShirtColor: ShirtColorTag
+    private val localShirtColor: ShirtColorTag,
+    persistentDeviceId: String? = null
 ) {
-    val localPlayerId: String = "P" + UUID.randomUUID().toString().replace("-", "").take(7)
+    val localPlayerId: String = persistentDeviceId?.takeIf { it.isNotBlank() }
+        ?: ("P" + UUID.randomUUID().toString().replace("-", "").take(7))
 
     @Volatile var isHost: Boolean = false; private set
     @Volatile var roomCode: String = ""; private set
@@ -95,7 +96,7 @@ class CloudMatchEngine(
 
     private var matchStartMs: Long = 0L
     private var eventSeq: Long = 0L
-    private var lastPingSentMs: Long = 0L
+    private var lastLaunchedRound: Int = -1
 
     private val players = ConcurrentHashMap<String, CloudPlayer>()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
@@ -105,14 +106,14 @@ class CloudMatchEngine(
     @Volatile var listener: CloudMatchListener? = null
 
     private val relay = CloudMqttRelayClient(
-        clientId = "rw7_${localPlayerId}_${Random.nextInt(100, 999)}",
+        clientId = "rw8_${localPlayerId}_${Random.nextInt(100, 999)}",
         onConnected = { brokerCode -> handleRelayConnected(brokerCode) },
         onMessage = { topic, payload -> handleMqttMessage(topic, payload) },
         onStatusChanged = { status, ok -> listener?.onConnectionStatus(status, ok) }
     )
 
-    private fun hostTopic(code: String) = "rw7/${normalizeCode(code)}/h"
-    private fun broadcastTopic(code: String) = "rw7/${normalizeCode(code)}/b"
+    private fun hostTopic(code: String) = "rw8/${normalizeCode(code)}/h"
+    private fun broadcastTopic(code: String) = "rw8/${normalizeCode(code)}/b"
 
     private fun normalizeCode(raw: String): String {
         return raw.uppercase().replace(Regex("[^A-Z0-9]"), "")
@@ -144,19 +145,16 @@ class CloudMatchEngine(
         return players.values.filter { it.id != localPlayerId && it.alive && it.team == me.team }
     }
 
-    /**
-     * HOST: Create a brand new 4G/5G online room (NO HOTSPOT!).
-     */
     fun createOnlineRoom(mode: MatchMode) {
         isHost = true
         matchMode = mode
         phase = "LOBBY"
         winnerText = ""
         roundNumber = 1
+        lastLaunchedRound = -1
         players.clear()
 
-        val numericPart = Random.nextInt(10000, 99999).toString()
-        roomCode = numericPart
+        roomCode = Random.nextInt(10000, 99999).toString()
 
         val assignedTeam = if (mode == MatchMode.TEAM_3V3) localTeam else "FFA"
         players[localPlayerId] = CloudPlayer(
@@ -174,15 +172,13 @@ class CloudMatchEngine(
         relay.connect(forceBrokerCode = null)
     }
 
-    /**
-     * CLIENT: Join an existing 4G/5G online room with just the Room Code (NO HOTSPOT / NO IP!).
-     */
     fun joinOnlineRoom(inputCode: String) {
         isHost = false
         val cleaned = normalizeCode(inputCode)
         roomCode = cleaned
         phase = "LOBBY"
         winnerText = ""
+        lastLaunchedRound = -1
         players.clear()
 
         val brokerCode: Char = if (cleaned.isNotEmpty() && cleaned[0] in listOf('E', 'H', 'M')) {
@@ -195,7 +191,6 @@ class CloudMatchEngine(
 
     private fun handleRelayConnected(brokerCode: Char) {
         if (isHost) {
-            // Prefix only if fallback broker H or M was used, otherwise clean 5-digit code!
             if (brokerCode != 'E' && !roomCode.startsWith(brokerCode)) {
                 roomCode = "$brokerCode$roomCode"
             }
@@ -206,6 +201,8 @@ class CloudMatchEngine(
         } else {
             relay.subscribe(broadcastTopic(roomCode))
             sendJoinPacket()
+            // Re-send JOIN once after 700ms so lobby snapshot arrives immediately
+            scheduler.schedule({ if (!isHost && relay.isConnected()) sendJoinPacket() }, 700, TimeUnit.MILLISECONDS)
             startClientHeartbeatLoop()
         }
     }
@@ -224,7 +221,7 @@ class CloudMatchEngine(
             val json = JSONObject()
                 .put("t", "JOIN")
                 .put("id", localPlayerId)
-                .put("n", name.ifBlank { "PLAYER" })
+                .put("n", name.ifBlank { "AGENT" })
                 .put("tm", safeTeam)
                 .put("w", weaponId)
                 .put("sc", shirt.name)
@@ -237,6 +234,7 @@ class CloudMatchEngine(
         phase = "ACTIVE"
         winnerText = ""
         matchStartMs = System.currentTimeMillis()
+        lastLaunchedRound = roundNumber
         for (p in players.values) {
             p.hp = 500
             p.maxHp = 500
@@ -250,8 +248,14 @@ class CloudMatchEngine(
             .put("t", "START")
             .put("m", matchMode.name)
             .put("r", roundNumber)
-        relay.publish(broadcastTopic(roomCode), startPkt.toString())
+            .toString()
+
+        // Triple-burst START so zero clients ever miss match launch on 4G/5G!
+        relay.publish(broadcastTopic(roomCode), startPkt)
         broadcastRoomState()
+        scheduler.schedule({ if (phase == "ACTIVE") { relay.publish(broadcastTopic(roomCode), startPkt); broadcastRoomState() } }, 250, TimeUnit.MILLISECONDS)
+        scheduler.schedule({ if (phase == "ACTIVE") { relay.publish(broadcastTopic(roomCode), startPkt); broadcastRoomState() } }, 600, TimeUnit.MILLISECONDS)
+
         listener?.onMatchStarted(matchMode)
     }
 
@@ -261,14 +265,10 @@ class CloudMatchEngine(
         startMatchAsHost()
     }
 
-    /**
-     * Send a Real-Human Vision Hit Claim to the authoritative Host.
-     * zone: "HEAD", "CHEST", "LIMB"
-     */
     fun sendVisionHitClaim(targetId: String, zone: String, weaponId: String, distanceMeters: Float) {
         if (phase != "ACTIVE") return
         val me = players[localPlayerId]
-        if (me != null && !me.alive) return // Dead players CANNOT shoot!
+        if (me != null && !me.alive) return
 
         if (isHost) {
             processAuthoritativeHit(localPlayerId, targetId, zone, weaponId, distanceMeters)
@@ -299,14 +299,13 @@ class CloudMatchEngine(
         clientHbFuture?.cancel(true)
         clientHbFuture = scheduler.scheduleAtFixedRate({
             if (!isHost && relay.isConnected()) {
-                lastPingSentMs = System.currentTimeMillis()
                 val hb = JSONObject()
                     .put("t", "PING")
                     .put("id", localPlayerId)
-                    .put("ts", lastPingSentMs)
+                    .put("ts", System.currentTimeMillis())
                 relay.publish(hostTopic(roomCode), hb.toString())
             }
-        }, 1200, 1800, TimeUnit.MILLISECONDS)
+        }, 900, 1500, TimeUnit.MILLISECONDS)
     }
 
     private fun startHostTickLoop() {
@@ -315,18 +314,16 @@ class CloudMatchEngine(
             if (!isHost || !relay.isConnected()) return@scheduleAtFixedRate
             val now = System.currentTimeMillis()
 
-            // Remove timed-out disconnected players only in LOBBY
             if (phase == "LOBBY") {
                 val it = players.entries.iterator()
                 while (it.hasNext()) {
                     val e = it.next()
-                    if (!e.value.isHost && now - e.value.lastSeenMs > 18_000L) {
+                    if (!e.value.isHost && now - e.value.lastSeenMs > 12_000L) {
                         it.remove()
                     }
                 }
             }
 
-            // Check match timer expiry
             if (phase == "ACTIVE") {
                 val elapsedSec = ((now - matchStartMs) / 1000L).toInt()
                 if (elapsedSec >= matchDurationSec) {
@@ -335,14 +332,13 @@ class CloudMatchEngine(
             }
 
             broadcastRoomState()
-        }, 500, 600, TimeUnit.MILLISECONDS)
+        }, 300, 350, TimeUnit.MILLISECONDS)
     }
 
     private fun handleMqttMessage(topic: String, payload: String) {
         try {
             val json = JSONObject(payload)
             val type = json.optString("t")
-
             if (isHost && topic == hostTopic(roomCode)) {
                 handleHostInbound(type, json)
             } else if (topic == broadcastTopic(roomCode)) {
@@ -356,7 +352,7 @@ class CloudMatchEngine(
         when (type) {
             "JOIN" -> {
                 val pid = json.optString("id")
-                if (pid.isBlank() || players.size >= 6 && !players.containsKey(pid)) return
+                if (pid.isBlank() || (players.size >= 6 && !players.containsKey(pid))) return
                 val name = json.optString("n", "AGENT").take(14)
                 val reqTeam = json.optString("tm", "RED")
                 val team = if (matchMode == MatchMode.TEAM_3V3) {
@@ -381,11 +377,11 @@ class CloudMatchEngine(
                         shirtColor = shirt,
                         hp = 500,
                         maxHp = 500,
-                        alive = (phase == "LOBBY"),
+                        alive = true,
                         isHost = false,
                         lastSeenMs = now
                     )
-                    broadcastFeed("$name JOINED SQUAD ($team)")
+                    broadcastFeed("$name JOINED ($team)")
                 }
                 broadcastRoomState()
             }
@@ -451,7 +447,7 @@ class CloudMatchEngine(
         var eliminated = false
         if (target.hp <= 0) {
             target.hp = 0
-            target.alive = false // STRICT NO-RESPAWN!
+            target.alive = false
             attacker.kills += 1
             eliminated = true
         }
@@ -480,21 +476,14 @@ class CloudMatchEngine(
     }
 
     private fun checkEliminationVictory() {
-        if (phase != "ACTIVE") return
-        val total = players.size
-        if (total < 2) return
-
+        if (phase != "ACTIVE" || players.size < 2) return
         if (matchMode == MatchMode.TEAM_3V3) {
             val blueAlive = players.values.count { it.team == "BLUE" && it.alive }
             val redAlive = players.values.count { it.team == "RED" && it.alive }
             val blueTotal = players.values.count { it.team == "BLUE" }
             val redTotal = players.values.count { it.team == "RED" }
-
-            if (blueTotal > 0 && blueAlive == 0 && redTotal > 0) {
-                finishMatch("OMEGA RED TEAM VICTORY!")
-            } else if (redTotal > 0 && redAlive == 0 && blueTotal > 0) {
-                finishMatch("ALPHA BLUE TEAM VICTORY!")
-            }
+            if (blueTotal > 0 && blueAlive == 0 && redTotal > 0) finishMatch("OMEGA RED VICTORY!")
+            else if (redTotal > 0 && redAlive == 0 && blueTotal > 0) finishMatch("ALPHA BLUE VICTORY!")
         } else {
             val survivors = players.values.filter { it.alive }
             if (survivors.size <= 1) {
@@ -509,12 +498,11 @@ class CloudMatchEngine(
         if (matchMode == MatchMode.TEAM_3V3) {
             val blueAlive = players.values.count { it.team == "BLUE" && it.alive }
             val redAlive = players.values.count { it.team == "RED" && it.alive }
-            val msg = when {
+            finishMatch(when {
                 blueAlive > redAlive -> "TIME UP — ALPHA BLUE WINS!"
                 redAlive > blueAlive -> "TIME UP — OMEGA RED WINS!"
-                else -> "TIME UP — TACTICAL DRAW!"
-            }
-            finishMatch(msg)
+                else -> "TIME UP — DRAW!"
+            })
         } else {
             val top = getPlayersSnapshot().firstOrNull()
             finishMatch("TIME UP — ${top?.name ?: "DRAW"} WINS!")
@@ -524,16 +512,13 @@ class CloudMatchEngine(
     private fun finishMatch(winText: String) {
         phase = "OVER"
         winnerText = winText
-        val over = JSONObject()
-            .put("t", "OVER")
-            .put("win", winText)
+        val over = JSONObject().put("t", "OVER").put("win", winText)
         relay.publish(broadcastTopic(roomCode), over.toString())
         broadcastRoomState()
     }
 
     private fun broadcastFeed(msg: String) {
-        val pkt = JSONObject().put("t", "FEED").put("m", msg)
-        relay.publish(broadcastTopic(roomCode), pkt.toString())
+        relay.publish(broadcastTopic(roomCode), JSONObject().put("t", "FEED").put("m", msg).toString())
     }
 
     private fun broadcastRoomState() {
@@ -541,17 +526,10 @@ class CloudMatchEngine(
         for (p in players.values) {
             arr.put(
                 JSONObject()
-                    .put("id", p.id)
-                    .put("n", p.name)
-                    .put("tm", p.team)
-                    .put("w", p.weaponId)
-                    .put("sc", p.shirtColor)
-                    .put("hp", p.hp)
-                    .put("al", p.alive)
-                    .put("k", p.kills)
-                    .put("hs", p.headshots)
-                    .put("dm", p.damageDealt)
-                    .put("h", p.isHost)
+                    .put("id", p.id).put("n", p.name).put("tm", p.team)
+                    .put("w", p.weaponId).put("sc", p.shirtColor).put("hp", p.hp)
+                    .put("al", p.alive).put("k", p.kills).put("hs", p.headshots)
+                    .put("dm", p.damageDealt).put("h", p.isHost)
             )
         }
         val timeLeft = if (phase == "ACTIVE") {
@@ -559,15 +537,9 @@ class CloudMatchEngine(
         } else matchDurationSec
 
         val stateJson = JSONObject()
-            .put("t", "STATE")
-            .put("rc", roomCode)
-            .put("m", matchMode.name)
-            .put("ph", phase)
-            .put("win", winnerText)
-            .put("tl", timeLeft)
-            .put("r", roundNumber)
-            .put("pl", arr)
-
+            .put("t", "STATE").put("rc", roomCode).put("m", matchMode.name)
+            .put("ph", phase).put("win", winnerText).put("tl", timeLeft)
+            .put("r", roundNumber).put("pl", arr)
         relay.publish(broadcastTopic(roomCode), stateJson.toString())
     }
 
@@ -582,16 +554,16 @@ class CloudMatchEngine(
                     }
                 }
             }
-            "FEED" -> {
-                listener?.onKillFeed(json.optString("m"))
-            }
+            "FEED" -> listener?.onKillFeed(json.optString("m"))
             "START" -> {
                 val m = try { MatchMode.valueOf(json.optString("m")) } catch (_: Exception) { MatchMode.TEAM_3V3 }
+                val r = json.optInt("r", 1)
                 matchMode = m
                 phase = "ACTIVE"
                 winnerText = ""
-                roundNumber = json.optInt("r", 1)
-                if (!isHost) {
+                roundNumber = r
+                if (!isHost && lastLaunchedRound != r) {
+                    lastLaunchedRound = r
                     listener?.onMatchStarted(m)
                 }
             }
@@ -616,7 +588,8 @@ class CloudMatchEngine(
                 val prevPhase = phase
                 phase = json.optString("ph", "LOBBY")
                 winnerText = json.optString("win", "")
-                roundNumber = json.optInt("r", 1)
+                val r = json.optInt("r", 1)
+                roundNumber = r
                 val timeLeft = json.optInt("tl", matchDurationSec)
 
                 if (!isHost) {
@@ -642,6 +615,13 @@ class CloudMatchEngine(
                         )
                     }
                     players.keys.retainAll(seenIds)
+
+                    // CRITICAL FIX: If client missed the START packet or joined mid-start,
+                    // automatically launch into AR Arena as soon as STATE reports ACTIVE!
+                    if (phase == "ACTIVE" && lastLaunchedRound != r) {
+                        lastLaunchedRound = r
+                        listener?.onMatchStarted(matchMode)
+                    }
                 }
 
                 val snap = CloudRoomSnapshot(

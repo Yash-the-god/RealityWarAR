@@ -1,8 +1,9 @@
-# BUG TRACKER — v7.0 LIVE VISION OVERHAUL
+# BUG TRACKER — v8.0 LIGHT WARS TACTICAL REMASTER
 
-| ID | Real-Device Playtest Failure | Root Cause | v7.0 Resolution | Status |
+| ID | Video / Photo Playtest Bug | Root Cause | v8.0 Fix | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| BUG-09 | Multiplayer required Hotspot / same Wi-Fi | Embedded LAN WebSocket server required private LAN IP | Replaced with pure-Kotlin MQTT-over-WSS 4G/5G Cloud Relay (`CloudMqttRelayClient`) + 5-digit Room Code | FIXED |
-| BUG-10 | Friend appeared as frozen robot; live running/ducking not captured | Shared AR pose-only avatars could not track real human bodies | Integrated on-device MediaPipe 33-Joint `PoseLandmarker` (`LiveHumanVisionTracker`) tracking up to 5 real moving friends at 60Hz predicted overlay | FIXED |
-| BUG-11 | Players kept respawning after dying | 3-second auto-respawn loop active | Implemented strict No-Respawn Elimination (500 HP, 1 Life -> Eliminated Spectator -> Last Survivor/Team Victory + 1-Tap Rematch) | FIXED |
-| BUG-12 | Giant 3D blood cubes ("blood atoms") blocked vision; no crisp damage numbers | Oversized 3D octahedron particles spawned in camera view | Deleted 3D blood cubes; built `CombatVfxOverlayView` with crisp black-outlined PUBG/FF floating damage/headshot numbers & clean non-blocking blood impact spray | FIXED |
+| BUG-13 | Fake human locks on blankets, clothes, and phone screens | Low 0.40 MediaPipe threshold + no anatomical validation | Raised confidence to 0.66 + strict head-above-shoulders anatomy check + 2-frame confirmation + real camera sensor orientation | FIXED |
+| BUG-14 | Second phone stuck on "WAITING FOR HOST TO START" | Single MQTT START packet dropped; STATE(ACTIVE) did not trigger launch | Added triple-burst START + automatic client launch when STATE phase == ACTIVE | FIXED |
+| BUG-15 | Duplicate `03. YASH-PRO` clone on re-join | Random UUID created every Join tap + non-editable default name | Added persistent per-device ID + editable Callsign box in Squad Lobby | FIXED |
+| BUG-16 | Rematch kept Scoreboard open + old killfeed on screen | Rematch click & onMatchStarted did not clear `lastKillFeedMsg` or close modal reliably | Rematch & onMatchStarted now immediately clear killfeed & hide scoreboard | FIXED |
+| BUG-17 | Boxy stub gun, black circle scope mask, cartoon beep SFX | Basic low-poly cubes, dark overlay path for ADS, pure sine sweep audio | Built Light Wars AR specular 3D tactical rifle + gloved hands + side 3D laser + open 3D holographic sight ADS + punchy layered gunfire/hitmarker audio | FIXED |

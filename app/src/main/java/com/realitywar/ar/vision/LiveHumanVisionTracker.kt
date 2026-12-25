@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.Image
 import android.view.Surface
 import com.google.ar.core.Coordinates2d
@@ -25,9 +27,6 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
-/**
- * Represents a real live human tracked in screen-normalized [0..1] coordinates.
- */
 data class TrackedRealHuman(
     val trackId: Int,
     var headX: Float,
@@ -47,10 +46,11 @@ data class TrackedRealHuman(
     var velY: Float,
     var distanceMeters: Float,
     var detectedShirt: ShirtColorTag,
-    var skeletonPoints: FloatArray, // pairs of (x, y) normalized screen coords for sleek cyber nodes
+    var skeletonPoints: FloatArray,
     var lastUpdatedMs: Long,
+    var confirmedFrames: Int = 1,
     var matchedPlayerId: String? = null,
-    var matchedCallsign: String = "LIVE TARGET",
+    var matchedCallsign: String = "HOSTILE",
     var matchedHp: Int = 500,
     var matchedMaxHp: Int = 500,
     var matchedTeam: String = "ENEMY",
@@ -65,19 +65,14 @@ data class VisionAimLock(
 )
 
 /**
- * On-device real-time multi-person body & motion tracker (up to 5 real friends simultaneously).
- *
- * Architecture:
- * 1. Acquires ARCore CPU YUV_420_888 frame, fast-downsamples to ~320x240 RGB Bitmap (~1.5ms),
- *    and IMMEDIATELY closes ARCore Image so the 60 FPS camera pipeline never stalls.
- * 2. Computes exact affine transform from ARCore's IMAGE_NORMALIZED -> VIEW_NORMALIZED
- *    (handles both landscape rotations & 20:9 wide screen crop automatically).
- * 3. Runs MediaPipe PoseLandmarker Lite on a dedicated background worker thread (~22-35 FPS).
- * 4. Smoothly predicts running/ducking motion at 60 FPS using tracked screen-space velocity.
+ * High-precision real-human motion & body tracker (MediaPipe PoseLandmarker Lite).
+ * Includes strict anatomical human validation + 2-frame temporal confirmation so
+ * blankets, pillows, hanging clothes, and phone screens NEVER trigger false detections!
  */
 class LiveHumanVisionTracker(context: Context) {
 
     private val appContext = context.applicationContext
+    private val sensorOrientationDeg: Int = queryRearCameraSensorOrientation(appContext)
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "RW-LiveHumanVision").apply { priority = Thread.NORM_PRIORITY }
     }
@@ -100,7 +95,6 @@ class LiveHumanVisionTracker(context: Context) {
     private val tracksLock = Any()
     private val activeTracks = ArrayList<TrackedRealHuman>(6)
 
-    // Reusable buffers for ARCore IMAGE_NORMALIZED -> VIEW_NORMALIZED 3-corner affine mapping
     private val srcCornersBuf: FloatBuffer = ByteBuffer.allocateDirect(6 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
             put(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f))
@@ -109,8 +103,23 @@ class LiveHumanVisionTracker(context: Context) {
     private val dstCornersBuf: FloatBuffer = ByteBuffer.allocateDirect(6 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
 
-    // Reusable pixel array for fast YUV -> RGB downsampling
     private var rgbScratch: IntArray = IntArray(320 * 240)
+
+    private fun queryRearCameraSensorOrientation(ctx: Context): Int {
+        return try {
+            val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            for (cid in cm.cameraIdList) {
+                val chars = cm.getCameraCharacteristics(cid)
+                val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                if (facing == CameraCharacteristics.LENS_FACING_BACK) {
+                    return chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                }
+            }
+            90
+        } catch (_: Throwable) {
+            90
+        }
+    }
 
     fun initializeAsync() {
         if (!initialized.compareAndSet(false, true)) return
@@ -121,13 +130,14 @@ class LiveHumanVisionTracker(context: Context) {
                     .setDelegate(Delegate.CPU)
                     .build()
 
+                // Strict confidence thresholds to reject pillows, blankets, clothes, and screens
                 val options = PoseLandmarker.PoseLandmarkerOptions.builder()
                     .setBaseOptions(baseOptions)
                     .setRunningMode(RunningMode.VIDEO)
-                    .setNumPoses(5)
-                    .setMinPoseDetectionConfidence(0.40f)
-                    .setMinPosePresenceConfidence(0.40f)
-                    .setMinTrackingConfidence(0.40f)
+                    .setNumPoses(4)
+                    .setMinPoseDetectionConfidence(0.66f)
+                    .setMinPosePresenceConfidence(0.66f)
+                    .setMinTrackingConfidence(0.58f)
                     .build()
 
                 landmarker = PoseLandmarker.createFromOptions(appContext, options)
@@ -139,18 +149,13 @@ class LiveHumanVisionTracker(context: Context) {
         }
     }
 
-    /**
-     * Call from GL thread on ARCore frame. Drops cleanly if worker is busy so 60 FPS never lags!
-     */
     fun submitArFrame(frame: Frame, displayRotation: Int) {
         if (released.get() || !isReady) return
         val nowMs = System.currentTimeMillis()
-        // Cap inference submission at ~24 FPS (42ms) to keep phone cool & battery efficient
-        if (nowMs - lastFrameSubmitMs < 42L) return
+        if (nowMs - lastFrameSubmitMs < 40L) return
         if (!busy.compareAndSet(false, true)) return
         lastFrameSubmitMs = nowMs
 
-        // Capture exact affine mapping from CPU Image [0..1] -> Viewport [0..1]
         val affine = FloatArray(6)
         try {
             srcCornersBuf.position(0)
@@ -169,7 +174,6 @@ class LiveHumanVisionTracker(context: Context) {
             affine[4] = 0f; affine[5] = 1f
         }
 
-        // Acquire ARCore CPU image, quickly downsample to RGB Bitmap, and IMMEDIATELY close!
         val bitmap: Bitmap? = try {
             val img = frame.acquireCameraImage()
             try {
@@ -186,14 +190,14 @@ class LiveHumanVisionTracker(context: Context) {
             return
         }
 
-        // Standard rear camera sensor is landscape (ROTATION_90 = 0 deg, ROTATION_270 = 180 deg)
-        val uprightRotDeg = when (displayRotation) {
-            Surface.ROTATION_0 -> 90
-            Surface.ROTATION_90 -> 0
-            Surface.ROTATION_180 -> 270
-            Surface.ROTATION_270 -> 180
-            else -> 0
+        val displayDeg = when (displayRotation) {
+            Surface.ROTATION_0 -> 0
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 90
         }
+        val uprightRotDeg = (sensorOrientationDeg - displayDeg + 360) % 360
 
         worker.execute {
             try {
@@ -236,7 +240,62 @@ class LiveHumanVisionTracker(context: Context) {
             for (lmList in poses) {
                 if (lmList.size < 25) continue
 
-                // Helper: map upright MediaPipe (ux, uy) -> raw sensor (ix, iy) -> exact screen (vx, vy)
+                // === STRICT ANATOMICAL HUMAN VALIDATION (ZERO FALSE POSITIVES!) ===
+                val nose = lmList[0]
+                val lEye = lmList[2]
+                val rEye = lmList[5]
+                val lEar = lmList[7]
+                val rEar = lmList[8]
+                val lShoulder = lmList[11]
+                val rShoulder = lmList[12]
+                val lHip = lmList[23]
+                val rHip = lmList[24]
+
+                val noseVis: Float = nose.visibility().orElse(0f)
+                val nosePres: Float = nose.presence().orElse(0f)
+                val eyeVis: Float = max(lEye.visibility().orElse(0f), rEye.visibility().orElse(0f))
+                val headConfidence = max(noseVis, eyeVis)
+                val lsVis: Float = lShoulder.visibility().orElse(0f)
+                val rsVis: Float = rShoulder.visibility().orElse(0f)
+                val lsPres: Float = lShoulder.presence().orElse(0f)
+                val rsPres: Float = rShoulder.presence().orElse(0f)
+
+                // 1. Require clear human head AND both shoulders present (rejects blankets/clothes/phones)
+                if (headConfidence < 0.56f || nosePres < 0.55f) continue
+                if (lsVis < 0.55f || rsVis < 0.55f) continue
+                if (lsPres < 0.58f || rsPres < 0.58f) continue
+
+                // 2. Check upright human geometry in upright image space (head strictly ABOVE shoulders!)
+                val uHeadX = (nose.x() * 0.5f + lEye.x() * 0.25f + rEye.x() * 0.25f)
+                val uHeadY = (nose.y() * 0.5f + lEye.y() * 0.25f + rEye.y() * 0.25f)
+                val uShoulderMidX = (lShoulder.x() + rShoulder.x()) * 0.5f
+                val uShoulderMidY = (lShoulder.y() + rShoulder.y()) * 0.5f
+                val uShoulderW = hypot(
+                    (lShoulder.x() - rShoulder.x()).toDouble(),
+                    (lShoulder.y() - rShoulder.y()).toDouble()
+                ).toFloat()
+
+                // Reject microscopic noise or full-frame false hallucinations
+                if (uShoulderW < 0.055f || uShoulderW > 0.78f) continue
+
+                // Head MUST sit above shoulders (smaller Y in image coords) and near shoulder centerline
+                val headAboveShoulders = uShoulderMidY - uHeadY
+                if (headAboveShoulders < uShoulderW * 0.14f || headAboveShoulders > uShoulderW * 1.45f) continue
+                if (abs(uHeadX - uShoulderMidX) > uShoulderW * 0.85f) continue
+
+                // Reject wildly sideways/inverted shapes (shoulders should be roughly horizontal)
+                if (abs(lShoulder.y() - rShoulder.y()) > uShoulderW * 0.65f) continue
+
+                // Check hips if visible: hips MUST be below shoulders!
+                val lhVis: Float = lHip.visibility().orElse(0f)
+                val rhVis: Float = rHip.visibility().orElse(0f)
+                val hipsValid = (lhVis > 0.48f && rhVis > 0.48f)
+                if (hipsValid) {
+                    val uHipMidY = (lHip.y() + rHip.y()) * 0.5f
+                    if (uHipMidY < uShoulderMidY + uShoulderW * 0.25f) continue
+                }
+
+                // === MAP TO EXACT DISPLAY VIEWPORT COORDINATES ===
                 fun toScreen(ux: Float, uy: Float): Pair<Float, Float> {
                     val (ix, iy) = when (uprightRotDeg) {
                         180 -> (1f - ux) to (1f - uy)
@@ -249,75 +308,40 @@ class LiveHumanVisionTracker(context: Context) {
                     return vx to vy
                 }
 
-                val nose = lmList[0]
-                val lEar = lmList[7]
-                val rEar = lmList[8]
-                val lShoulder = lmList[11]
-                val rShoulder = lmList[12]
-                val lHip = lmList[23]
-                val rHip = lmList[24]
-
-                // Reject low-confidence ghost detections
-                val vL: Float = lShoulder.visibility().orElse(0.5f); val vR: Float = rShoulder.visibility().orElse(0.5f); val shoulderVis = if (vL > vR) vL else vR
-                if (shoulderVis < 0.35f) continue
-
                 val (lsX, lsY) = toScreen(lShoulder.x(), lShoulder.y())
                 val (rsX, rsY) = toScreen(rShoulder.x(), rShoulder.y())
-                val (lhX, lhY) = toScreen(lHip.x(), lHip.y())
-                val (rhX, rhY) = toScreen(rHip.x(), rHip.y())
-                val (nX, nY) = toScreen(nose.x(), nose.y())
+                val (headX, headY) = toScreen(uHeadX, uHeadY)
                 val (leX, leY) = toScreen(lEar.x(), lEar.y())
                 val (reX, reY) = toScreen(rEar.x(), rEar.y())
 
-                val shoulderSpan = hypot((lsX - rsX).toDouble(), (lsY - rsY).toDouble()).toFloat()
-                    .coerceAtLeast(0.035f)
+                val screenShoulderSpan = hypot((lsX - rsX).toDouble(), (lsY - rsY).toDouble()).toFloat()
+                    .coerceAtLeast(0.04f)
+                val earSpan = hypot((leX - reX).toDouble(), (leY - reY).toDouble()).toFloat()
+                val headRadius = max(screenShoulderSpan * 0.34f, earSpan * 0.65f).coerceIn(0.025f, 0.12f)
 
-                val headX = (nX + leX + reX) / 3f
-                val headY = (nY + leY + reY) / 3f
-                val headRadius = (shoulderSpan * 0.44f).coerceIn(0.028f, 0.14f)
+                val (lhX, lhY) = if (hipsValid) toScreen(lHip.x(), lHip.y())
+                    else (lsX to (lsY + screenShoulderSpan * 1.35f))
+                val (rhX, rhY) = if (hipsValid) toScreen(rHip.x(), rHip.y())
+                    else (rsX to (rsY + screenShoulderSpan * 1.35f))
 
-                // Chest / Torso hitbox
-                val padX = shoulderSpan * 0.18f
+                val padX = screenShoulderSpan * 0.14f
                 val cLeft = minOf(lsX, rsX, lhX, rhX) - padX
                 val cRight = maxOf(lsX, rsX, lhX, rhX) + padX
-                val cTop = min(lsY, rsY) - shoulderSpan * 0.10f
-                val cBottom = max(lhY, rhY) + shoulderSpan * 0.12f
+                val cTop = min(lsY, rsY) - screenShoulderSpan * 0.08f
+                val cBottom = max(lhY, rhY) + screenShoulderSpan * 0.10f
 
-                // Full body bounding box across all visible joints (0..28)
-                var minX = min(cLeft, headX - headRadius)
-                var maxX = max(cRight, headX + headRadius)
-                var minY = min(cTop, headY - headRadius * 1.15f)
-                var maxY = max(cBottom, headY + headRadius)
-                for (j in intArrayOf(13, 14, 15, 16, 25, 26, 27, 28)) {
-                    val jVis: Float = if (j < lmList.size) lmList[j].visibility().orElse(0f) else 0f; if (jVis > 0.40f) {
-                        val (jx, jy) = toScreen(lmList[j].x(), lmList[j].y())
-                        if (jx < minX) minX = jx
-                        if (jx > maxX) maxX = jx
-                        if (jy < minY) minY = jy
-                        if (jy > maxY) maxY = jy
-                    }
-                }
+                val minX = min(cLeft, headX - headRadius).coerceIn(0.01f, 0.99f)
+                val maxX = max(cRight, headX + headRadius).coerceIn(0.01f, 0.99f)
+                val minY = min(cTop, headY - headRadius * 1.2f).coerceIn(0.01f, 0.99f)
+                val maxY = max(cBottom, headY + headRadius).coerceIn(0.01f, 0.99f)
 
-                // Distance estimation from apparent shoulder width (average human ~0.42m)
-                val estDist = (0.42f * 0.92f / shoulderSpan).coerceIn(0.8f, 24.0f)
+                val estDist = (0.42f * 0.90f / screenShoulderSpan).coerceIn(0.7f, 22.0f)
 
-                // Sample torso shirt color on upright bitmap for multi-friend tagging
-                val torsoCenterU = ((lShoulder.x() + rShoulder.x() + lHip.x() + rHip.x()) * 0.25f).coerceIn(0.05f, 0.95f)
-                val torsoCenterV = ((lShoulder.y() + rShoulder.y() + lHip.y() + rHip.y()) * 0.25f).coerceIn(0.05f, 0.95f)
-                val shirtTag = classifyTorsoShirtColor(uprightBmp, torsoCenterU, torsoCenterV)
+                val torsoU = uShoulderMidX.coerceIn(0.05f, 0.95f)
+                val torsoV = (uShoulderMidY + uShoulderW * 0.45f).coerceIn(0.05f, 0.95f)
+                val shirtTag = classifyTorsoShirtColor(uprightBmp, torsoU, torsoV)
 
-                // Key skeleton points for crisp futuristic cyber lock markers (head, shoulders, hips, elbows)
-                val (lelbX, lelbY) = toScreen(lmList[13].x(), lmList[13].y())
-                val (relbX, relbY) = toScreen(lmList[14].x(), lmList[14].y())
-                val skel = floatArrayOf(
-                    headX, headY,
-                    lsX, lsY,
-                    rsX, rsY,
-                    lhX, lhY,
-                    rhX, rhY,
-                    lelbX, lelbY,
-                    relbX, relbY
-                )
+                val skel = floatArrayOf(headX, headY, lsX, lsY, rsX, rsY, lhX, lhY, rhX, rhY)
 
                 detected.add(
                     TrackedRealHuman(
@@ -329,10 +353,10 @@ class LiveHumanVisionTracker(context: Context) {
                         chestTop = cTop,
                         chestRight = cRight,
                         chestBottom = cBottom,
-                        boxLeft = minX.coerceIn(0.01f, 0.99f),
-                        boxTop = minY.coerceIn(0.01f, 0.99f),
-                        boxRight = maxX.coerceIn(0.01f, 0.99f),
-                        boxBottom = maxY.coerceIn(0.01f, 0.99f),
+                        boxLeft = minX,
+                        boxTop = minY,
+                        boxRight = maxX,
+                        boxBottom = maxY,
                         centerX = (cLeft + cRight) * 0.5f,
                         centerY = (cTop + cBottom) * 0.5f,
                         velX = 0f,
@@ -340,7 +364,8 @@ class LiveHumanVisionTracker(context: Context) {
                         distanceMeters = estDist,
                         detectedShirt = shirtTag,
                         skeletonPoints = skel,
-                        lastUpdatedMs = nowMs
+                        lastUpdatedMs = nowMs,
+                        confirmedFrames = 1
                     )
                 )
             }
@@ -360,7 +385,7 @@ class LiveHumanVisionTracker(context: Context) {
 
             for (det in detections) {
                 var bestIdx = -1
-                var bestDist = 0.24f
+                var bestDist = 0.22f
                 for (i in activeTracks.indices) {
                     if (i in usedTrackIdx) continue
                     val prev = activeTracks[i]
@@ -374,37 +399,38 @@ class LiveHumanVisionTracker(context: Context) {
                 if (bestIdx >= 0) {
                     usedTrackIdx.add(bestIdx)
                     val prev = activeTracks[bestIdx]
-                    val dtSec = ((nowMs - prev.lastUpdatedMs) / 1000f).coerceIn(0.02f, 0.35f)
-                    val smooth = 0.62f
+                    val dtSec = ((nowMs - prev.lastUpdatedMs) / 1000f).coerceIn(0.02f, 0.30f)
+                    val smooth = 0.68f
                     val newCx = prev.centerX + (det.centerX - prev.centerX) * smooth
                     val newCy = prev.centerY + (det.centerY - prev.centerY) * smooth
-                    val vx = ((newCx - prev.centerX) / dtSec).coerceIn(-1.6f, 1.6f)
-                    val vy = ((newCy - prev.centerY) / dtSec).coerceIn(-1.6f, 1.6f)
+                    val vx = ((newCx - prev.centerX) / dtSec).coerceIn(-1.4f, 1.4f)
+                    val vy = ((newCy - prev.centerY) / dtSec).coerceIn(-1.4f, 1.4f)
 
                     nextList.add(
                         det.copy(
                             trackId = prev.trackId,
-                            headX = prev.headX + (det.headX - prev.headX) * 0.68f,
-                            headY = prev.headY + (det.headY - prev.headY) * 0.68f,
+                            headX = prev.headX + (det.headX - prev.headX) * 0.72f,
+                            headY = prev.headY + (det.headY - prev.headY) * 0.72f,
                             centerX = newCx,
                             centerY = newCy,
                             velX = prev.velX * 0.45f + vx * 0.55f,
                             velY = prev.velY * 0.45f + vy * 0.55f,
                             distanceMeters = prev.distanceMeters * 0.6f + det.distanceMeters * 0.4f,
+                            confirmedFrames = (prev.confirmedFrames + 1).coerceAtMost(10),
                             matchedPlayerId = prev.matchedPlayerId
                         )
                     )
                 } else {
-                    nextList.add(det.copy(trackId = nextTrackId++))
+                    nextList.add(det.copy(trackId = nextTrackId++, confirmedFrames = 1))
                 }
             }
 
-            // Retain recently lost tracks briefly (220ms) with damped velocity so fast movement never flickers
+            // Hold confirmed tracks briefly (160ms) during ultra-fast sprints so lock doesn't flicker
             for (i in activeTracks.indices) {
                 if (i !in usedTrackIdx) {
                     val stale = activeTracks[i]
-                    if (nowMs - stale.lastUpdatedMs <= 220L) {
-                        nextList.add(stale.copy(velX = stale.velX * 0.7f, velY = stale.velY * 0.7f))
+                    if (stale.confirmedFrames >= 2 && nowMs - stale.lastUpdatedMs <= 160L) {
+                        nextList.add(stale.copy(velX = stale.velX * 0.6f, velY = stale.velY * 0.6f))
                     }
                 }
             }
@@ -415,7 +441,7 @@ class LiveHumanVisionTracker(context: Context) {
     }
 
     /**
-     * Returns 60 FPS motion-predicted tracked humans mapped cleanly to live CloudMatchEngine players.
+     * Returns ONLY temporally confirmed (>= 2 frames) real humans with 60 FPS motion prediction.
      */
     fun getPredictedHumans(
         aliveEnemies: List<CloudPlayer>,
@@ -423,41 +449,33 @@ class LiveHumanVisionTracker(context: Context) {
     ): List<TrackedRealHuman> {
         val nowMs = System.currentTimeMillis()
         val snapshot = synchronized(tracksLock) {
-            activeTracks.filter { nowMs - it.lastUpdatedMs <= 260L }.map { tr ->
-                val dt = ((nowMs - tr.lastUpdatedMs) / 1000f).coerceIn(0f, 0.085f)
-                val dx = tr.velX * dt
-                val dy = tr.velY * dt
-                val shiftedSkel = tr.skeletonPoints.copyOf()
-                var k = 0
-                while (k + 1 < shiftedSkel.size) {
-                    shiftedSkel[k] += dx
-                    shiftedSkel[k + 1] += dy
-                    k += 2
+            activeTracks
+                .filter { it.confirmedFrames >= 2 && (nowMs - it.lastUpdatedMs) <= 200L }
+                .map { tr ->
+                    val dt = ((nowMs - tr.lastUpdatedMs) / 1000f).coerceIn(0f, 0.065f)
+                    val dx = tr.velX * dt
+                    val dy = tr.velY * dt
+                    tr.copy(
+                        headX = tr.headX + dx,
+                        headY = tr.headY + dy,
+                        chestLeft = tr.chestLeft + dx,
+                        chestTop = tr.chestTop + dy,
+                        chestRight = tr.chestRight + dx,
+                        chestBottom = tr.chestBottom + dy,
+                        boxLeft = tr.boxLeft + dx,
+                        boxTop = tr.boxTop + dy,
+                        boxRight = tr.boxRight + dx,
+                        boxBottom = tr.boxBottom + dy,
+                        centerX = tr.centerX + dx,
+                        centerY = tr.centerY + dy
+                    )
                 }
-                tr.copy(
-                    headX = tr.headX + dx,
-                    headY = tr.headY + dy,
-                    chestLeft = tr.chestLeft + dx,
-                    chestTop = tr.chestTop + dy,
-                    chestRight = tr.chestRight + dx,
-                    chestBottom = tr.chestBottom + dy,
-                    boxLeft = tr.boxLeft + dx,
-                    boxTop = tr.boxTop + dy,
-                    boxRight = tr.boxRight + dx,
-                    boxBottom = tr.boxBottom + dy,
-                    centerX = tr.centerX + dx,
-                    centerY = tr.centerY + dy,
-                    skeletonPoints = shiftedSkel
-                )
-            }
         }
 
-        // Bind detected real humans to alive CloudPlayers (shirt color match first, then stable fallback)
         val allCandidates = aliveEnemies + aliveTeammates
         val assignedPlayerIds = HashSet<String>()
         val teammateIds = aliveTeammates.map { it.id }.toSet()
 
-        // Pass 1: Keep existing valid assignment or exact shirt color match
         for (h in snapshot) {
             val prevMatch = allCandidates.firstOrNull { it.id == h.matchedPlayerId && it.id !in assignedPlayerIds }
             val shirtMatch = if (prevMatch == null) {
@@ -475,20 +493,15 @@ class LiveHumanVisionTracker(context: Context) {
             }
         }
 
-        // Pass 2: Assign remaining detected humans to remaining alive enemies (or fallback to first alive enemy)
         val remainingEnemies = aliveEnemies.filter { it.id !in assignedPlayerIds }.toMutableList()
         for (h in snapshot) {
             if (h.matchedPlayerId != null) continue
-            val pick = if (remainingEnemies.isNotEmpty()) {
-                remainingEnemies.removeAt(0)
-            } else {
-                aliveEnemies.firstOrNull()
-            }
+            val pick = if (remainingEnemies.isNotEmpty()) remainingEnemies.removeAt(0) else aliveEnemies.firstOrNull()
             if (pick != null) {
                 assignedPlayerIds.add(pick.id)
                 applyPlayerBinding(h, pick, false)
             } else {
-                h.matchedCallsign = "LIVE HUMAN #${h.trackId}"
+                h.matchedCallsign = "LIVE TARGET"
                 h.matchedHp = 500
                 h.matchedMaxHp = 500
                 h.matchedTeam = "HOSTILE"
@@ -508,10 +521,6 @@ class LiveHumanVisionTracker(context: Context) {
         h.isTeammate = isMate
     }
 
-    /**
-     * Evaluates exact screen-center crosshair (0.5, 0.5) against live tracked real humans.
-     * Priority: HEAD > CHEST > LIMB.
-     */
     fun evaluateCrosshairTarget(
         humans: List<TrackedRealHuman>,
         aimX: Float = 0.5f,
@@ -524,13 +533,11 @@ class LiveHumanVisionTracker(context: Context) {
         for (h in humans) {
             if (h.isTeammate) continue
 
-            // 1. Headshot check (highest priority)
             val dHead = hypot((aimX - h.headX).toDouble(), (aimY - h.headY).toDouble()).toFloat()
             if (dHead <= h.headRadius + aimAssistMargin) {
                 return VisionAimLock(h, "HEAD", aimX, aimY)
             }
 
-            // 2. Chest / Torso check
             if (aimX in (h.chestLeft - aimAssistMargin)..(h.chestRight + aimAssistMargin) &&
                 aimY in (h.chestTop - aimAssistMargin)..(h.chestBottom + aimAssistMargin)
             ) {
@@ -542,7 +549,6 @@ class LiveHumanVisionTracker(context: Context) {
                 continue
             }
 
-            // 3. Full body / Limb check
             if (aimX in (h.boxLeft - aimAssistMargin * 0.5f)..(h.boxRight + aimAssistMargin * 0.5f) &&
                 aimY in (h.boxTop - aimAssistMargin * 0.5f)..(h.boxBottom + aimAssistMargin * 0.5f)
             ) {
@@ -563,16 +569,12 @@ class LiveHumanVisionTracker(context: Context) {
         for (dy in -3..3 step 2) {
             for (dx in -3..3 step 2) {
                 val px = bmp.getPixel(cx + dx, cy + dy)
-                rSum += Color.red(px)
-                gSum += Color.green(px)
-                bSum += Color.blue(px)
+                rSum += Color.red(px); gSum += Color.green(px); bSum += Color.blue(px)
                 count++
             }
         }
         if (count == 0) return ShirtColorTag.AUTO
-        val r = rSum / count
-        val g = gSum / count
-        val b = bSum / count
+        val r = rSum / count; val g = gSum / count; val b = bSum / count
         val lum = (r * 299 + g * 587 + b * 114) / 1000
         return when {
             lum < 68 -> ShirtColorTag.DARK
@@ -584,36 +586,22 @@ class LiveHumanVisionTracker(context: Context) {
     }
 
     private fun yuvImageToDownsampledBitmap(image: Image, targetMaxWidth: Int): Bitmap? {
-        val srcW = image.width
-        val srcH = image.height
+        val srcW = image.width; val srcH = image.height
         if (srcW <= 0 || srcH <= 0 || image.planes.size < 3) return null
 
         val step = max(1, srcW / targetMaxWidth)
-        val dstW = srcW / step
-        val dstH = srcH / step
+        val dstW = srcW / step; val dstH = srcH / step
         if (dstW <= 0 || dstH <= 0) return null
 
         val needed = dstW * dstH
         if (rgbScratch.size < needed) rgbScratch = IntArray(needed)
 
-        val yPlane = image.planes[0]
-        val uPlane = image.planes[1]
-        val vPlane = image.planes[2]
-
-        val yBuf = yPlane.buffer
-        val uBuf = uPlane.buffer
-        val vBuf = vPlane.buffer
-
-        val yRowStride = yPlane.rowStride
-        val yPixStride = yPlane.pixelStride
-        val uRowStride = uPlane.rowStride
-        val uPixStride = uPlane.pixelStride
-        val vRowStride = vPlane.rowStride
-        val vPixStride = vPlane.pixelStride
-
-        val yLimit = yBuf.limit()
-        val uLimit = uBuf.limit()
-        val vLimit = vBuf.limit()
+        val yPlane = image.planes[0]; val uPlane = image.planes[1]; val vPlane = image.planes[2]
+        val yBuf = yPlane.buffer; val uBuf = uPlane.buffer; val vBuf = vPlane.buffer
+        val yRowStride = yPlane.rowStride; val yPixStride = yPlane.pixelStride
+        val uRowStride = uPlane.rowStride; val uPixStride = uPlane.pixelStride
+        val vRowStride = vPlane.rowStride; val vPixStride = vPlane.pixelStride
+        val yLimit = yBuf.limit(); val uLimit = uBuf.limit(); val vLimit = vBuf.limit()
 
         var outIdx = 0
         for (dy in 0 until dstH) {

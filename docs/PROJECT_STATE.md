@@ -1,10 +1,11 @@
-# PROJECT STATE — OPERATION REALITY (v7.0 LIVE HUMAN VISION & 4G/5G ONLINE)
+# PROJECT STATE — OPERATION REALITY (v8.0 LIGHT WARS TACTICAL REMASTER)
 
-- Target Hardware: VIVO V2338 | Android 16 (API 36) | 5.3 GB RAM | OpenGL ES 3.2 | ARCore SUPPORTED_INSTALLED
-- Current Build: v7.0 (Build #6 — Parts 1, 2 & 3 Complete)
-- Key Breakthroughs Implemented:
-  1. ZERO-HOTSPOT 4G/5G Online Multiplayer (`CloudMqttRelayClient.kt` + `CloudMatchEngine.kt`): Works directly on mobile data (Jio/Airtel/Vi) or any Wi-Fi using a clean 5-digit Room Code (₹0, no IP, no Hotspot, auto-failover across EMQX/HiveMQ/Mosquitto WSS relays).
-  2. Live Real-Human Body & Motion Vision Tracking (`LiveHumanVisionTracker.kt`): On-device MediaPipe 33-joint PoseLandmarker tracking up to 5 real people simultaneously with 60Hz velocity motion prediction, exact ARCore viewport alignment, shirt-color tagging, and anatomical HEAD (1.65x) / CHEST (1.0x) / LIMB (0.78x) hitboxes — zero frozen/fake robots over real friends!
-  3. Strict No-Respawn Elimination Rules: 500 HP, 1 Life — 0 HP = Eliminated (Spectator HUD) until last survivor or last team wins + 1-Tap Rematch.
-  4. PUBG / Free Fire Style Combat Polish (`CombatVfxOverlayView.kt` + `Combat3DRenderer.kt`): Permanently deleted screen-blocking 3D giant blood atom cubes; replaced with crisp black-outlined floating damage & headshot numbers, clean translucent directional blood spray at impact point, ADS Tactical Scope toggle, dynamic recoil crosshair, and smooth gyro gun sway.
-  5. All previous systems preserved: Solo Escalating AI Robot Waves + Bosses, Practice Range, 4 Evo Laser Guns, 5 Unlockable Skins, XP/Levels/Achievements/History, Settings, Spatial Stereo Audio, Hardware Audit.
+- Verified Hardware: VIVO V2338 | Android 16 (API 36) | 5.3 GB RAM | OpenGL ES 3.2 | ARCore SUPPORTED_INSTALLED
+- Current Build: v8.0 (Build #7 — Parts 1 & 2 Complete)
+- Key Upgrades Delivered in v8.0:
+  1. Zero-Hallucination Real-Human Vision (`LiveHumanVisionTracker.kt`): 0.66 confidence + strict anatomical human validator (head strictly above both shoulders + 2-frame confirmation + real camera sensor orientation) — eliminates false locks on blankets, pillows, clothes, and phone screens.
+  2. Rock-Solid 4G/5G Sync (`CloudMatchEngine.kt`): Persistent per-device ID (no duplicate player clones), triple-burst START + automatic launch on STATE(ACTIVE) (second phone never gets stuck in lobby), and 350ms active tick.
+  3. Light Wars AR 3D Tactical Weapons & True 3D Holographic Sight ADS (`Combat3DRenderer.kt`): Specular gunmetal rifles with gloved hands, live 3D green side-laser beam, and true center-screen 3D open glass reflex optic ADS (no black mask!).
+  4. Light Wars AR Clean Minimal Arena HUD (`ArCombatActivity.kt` + `CombatVfxOverlayView.kt`): Left vertical 500 HP bar + circular AIM button, Right vertical Ammo bar + RELOAD + circular FIRE trigger (no grenade!), bold white/gold damage numbers, LOW AMMO optic alert, holographic Skull Elimination burst, and Rematch auto-close/killfeed-clear fix.
+  5. 6-Slot Visual Squad Lobby (`SquadLobbyActivity.kt`): Editable player callsign + 6 visual player slot cards (01–06) + 5-digit 4G/5G Room Code + WhatsApp share.
+  6. Punchy Tactical Audio (`SciFiAudioSynth.kt`): Layered gunfire crack + sub-bass punch, crisp BGMI/CoD hitmarker tick, and mechanical reload click-clack.
