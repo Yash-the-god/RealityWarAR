@@ -2,9 +2,13 @@ package com.realitywar.ar.render
 
 import android.opengl.GLES20
 import android.opengl.Matrix
-import com.realitywar.ar.combat.DroneEntity
+import com.realitywar.ar.combat.CombatUnit
+import com.realitywar.ar.combat.EnemyArchetype
 import com.realitywar.ar.combat.ExplosionEffect
 import com.realitywar.ar.combat.LaserBeam
+import com.realitywar.ar.combat.PlasmaBolt
+import com.realitywar.ar.combat.TeamSide
+import com.realitywar.ar.combat.WeaponSpec
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -16,6 +20,9 @@ class Combat3DRenderer {
     private var posAttr = 0
     private var mvpUniform = 0
     private var colorUniform = 0
+
+    private lateinit var cubeBuffer: FloatBuffer
+    private var cubeVertexCount = 0
 
     private lateinit var octaBuffer: FloatBuffer
     private var octaVertexCount = 0
@@ -29,7 +36,10 @@ class Combat3DRenderer {
     private val modelMatrix = FloatArray(16)
     private val vpMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
-    private var spinAngle = 0f
+    private val gunRootMatrix = FloatArray(16)
+    private val partMatrix = FloatArray(16)
+
+    private var animTime = 0f
 
     fun createOnGlThread() {
         val vsCode = """
@@ -59,8 +69,27 @@ class Combat3DRenderer {
         mvpUniform = GLES20.glGetUniformLocation(program, "u_Mvp")
         colorUniform = GLES20.glGetUniformLocation(program, "u_Color")
 
+        buildUnitCube()
         buildOctahedron()
         buildOrbitRing()
+    }
+
+    private fun buildUnitCube() {
+        val s = 0.5f
+        val verts = floatArrayOf(
+            -s,-s, s,  s,-s, s,  s, s, s,  -s,-s, s,  s, s, s, -s, s, s,
+             s,-s,-s, -s,-s,-s, -s, s,-s,   s,-s,-s, -s, s,-s,  s, s,-s,
+            -s,-s,-s, -s,-s, s, -s, s, s,  -s,-s,-s, -s, s, s, -s, s,-s,
+             s,-s, s,  s,-s,-s,  s, s,-s,   s,-s, s,  s, s,-s,  s, s, s,
+            -s, s, s,  s, s, s,  s, s,-s,  -s, s, s,  s, s,-s, -s, s,-s,
+            -s,-s,-s,  s,-s,-s,  s,-s, s,  -s,-s,-s,  s,-s, s, -s,-s, s
+        )
+        cubeVertexCount = verts.size / 3
+        cubeBuffer = ByteBuffer.allocateDirect(verts.size * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+                put(verts)
+                position(0)
+            }
     }
 
     private fun buildOctahedron() {
@@ -72,14 +101,8 @@ class Combat3DRenderer {
         val p3 = floatArrayOf(0f, 0f, -1f)
 
         val verts = floatArrayOf(
-            *top, *p0, *p1,
-            *top, *p1, *p2,
-            *top, *p2, *p3,
-            *top, *p3, *p0,
-            *bot, *p1, *p0,
-            *bot, *p2, *p1,
-            *bot, *p3, *p2,
-            *bot, *p0, *p3
+            *top, *p0, *p1, *top, *p1, *p2, *top, *p2, *p3, *top, *p3, *p0,
+            *bot, *p1, *p0, *bot, *p2, *p1, *bot, *p3, *p2, *bot, *p0, *p3
         )
         octaVertexCount = verts.size / 3
         octaBuffer = ByteBuffer.allocateDirect(verts.size * 4)
@@ -109,12 +132,19 @@ class Combat3DRenderer {
     fun drawScene(
         viewMatrix: FloatArray,
         projMatrix: FloatArray,
-        drones: List<DroneEntity>,
+        units: List<CombatUnit>,
         lasers: List<LaserBeam>,
+        bolts: List<PlasmaBolt>,
         explosions: List<ExplosionEffect>,
+        weapon: WeaponSpec,
+        evoLevel: Int,
+        recoil: Float,
+        muzzleFlashTimer: Float,
+        isReloading: Boolean,
         dt: Float
     ) {
-        spinAngle = (spinAngle + dt * 110f) % 360f
+        animTime += dt
+        val spinAngle = (animTime * 120f) % 360f
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
         GLES20.glUseProgram(program)
@@ -122,71 +152,43 @@ class Combat3DRenderer {
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glEnableVertexAttribArray(posAttr)
 
-        // 1. Draw Drones
-        for (d in drones) {
-            Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, d.pos.x, d.pos.y, d.pos.z)
-            Matrix.rotateM(modelMatrix, 0, spinAngle + d.id * 45f, 0f, 1f, 0f)
-            Matrix.scaleM(modelMatrix, 0, d.radius, d.radius * 0.85f, d.radius)
-            Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
-            GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
-
-            val r = if (d.hitFlash > 0.1f) 1f else if (d.isBoss) 0.95f else 0.12f
-            val g = if (d.hitFlash > 0.1f) 1f else if (d.isBoss) 0.15f else 0.20f
-            val b = if (d.hitFlash > 0.1f) 1f else if (d.isBoss) 0.35f else 0.32f
-            GLES20.glUniform4f(colorUniform, r, g, b, 0.92f)
-            octaBuffer.position(0)
-            GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, octaBuffer)
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, octaVertexCount)
-
-            GLES20.glLineWidth(4f)
-            if (d.isBoss) {
-                GLES20.glUniform4f(colorUniform, 1f, 0.25f, 0.45f, 1f)
+        for (u in units) {
+            if (!u.isAlive) continue
+            if (u.archetype == EnemyArchetype.SQUAD_AVATAR) {
+                drawSquadAvatar(u, spinAngle)
             } else {
-                GLES20.glUniform4f(colorUniform, 0f, 0.95f, 1f, 1f)
+                drawAiDrone(u, spinAngle)
             }
-            GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, octaVertexCount)
-
-            Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, d.pos.x, d.pos.y, d.pos.z)
-            Matrix.rotateM(modelMatrix, 0, -spinAngle * 1.4f, 0.3f, 1f, 0.2f)
-            Matrix.scaleM(modelMatrix, 0, d.radius, d.radius, d.radius)
-            Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
-            GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
-            GLES20.glLineWidth(5f)
-            val hpRatio = (d.hp.toFloat() / d.maxHp.coerceAtLeast(1)).coerceIn(0f, 1f)
-            GLES20.glUniform4f(colorUniform, 1f - hpRatio, hpRatio, 0.3f, 0.95f)
-            ringBuffer.position(0)
-            GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, ringBuffer)
-            GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, ringVertexCount)
         }
 
-        // 2. Draw 3D Laser Beams
         GLES20.glUniformMatrix4fv(mvpUniform, 1, false, vpMatrix, 0)
-        GLES20.glLineWidth(10f)
         for (l in lasers) {
             val alpha = (l.life / l.maxLife).coerceIn(0f, 1f)
-            if (l.isEnemy) {
-                GLES20.glUniform4f(colorUniform, 1f, 0.15f, 0.25f, alpha)
-            } else {
-                GLES20.glUniform4f(colorUniform, 0f, 0.95f, 1f, alpha)
-            }
+            GLES20.glLineWidth(l.width)
+            GLES20.glUniform4f(colorUniform, l.r, l.g, l.b, alpha)
             lineBuffer.position(0)
-            lineBuffer.put(
-                floatArrayOf(
-                    l.start.x, l.start.y, l.start.z,
-                    l.end.x, l.end.y, l.end.z
-                )
-            )
+            lineBuffer.put(floatArrayOf(l.start.x, l.start.y, l.start.z, l.end.x, l.end.y, l.end.z))
             lineBuffer.position(0)
             GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, lineBuffer)
             GLES20.glDrawArrays(GLES20.GL_LINES, 0, 2)
         }
 
-        // 3. Draw 3D Hit & Kill Explosions
+        for (b in bolts) {
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, b.pos.x, b.pos.y, b.pos.z)
+            Matrix.rotateM(modelMatrix, 0, spinAngle * 3f, 1f, 1f, 0f)
+            Matrix.scaleM(modelMatrix, 0, 0.08f, 0.08f, 0.08f)
+            Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+            GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
+            GLES20.glUniform4f(colorUniform, b.r, b.g, b.b, 0.95f)
+            octaBuffer.position(0)
+            GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, octaBuffer)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, octaVertexCount)
+        }
+
         for (e in explosions) {
             val progress = 1f - (e.life / e.maxLife).coerceIn(0f, 1f)
-            val scale = if (e.isKill) 0.15f + progress * 0.75f else 0.08f + progress * 0.28f
+            val scale = if (e.isKill) 0.16f + progress * 0.95f else 0.08f + progress * 0.30f
             val alpha = (1f - progress).coerceIn(0f, 1f)
 
             Matrix.setIdentityM(modelMatrix, 0)
@@ -195,20 +197,227 @@ class Combat3DRenderer {
             Matrix.scaleM(modelMatrix, 0, scale, scale, scale)
             Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
             GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
-
             GLES20.glLineWidth(6f)
-            if (e.isKill) {
-                GLES20.glUniform4f(colorUniform, 1f, 0.45f, 0.05f, alpha)
-            } else {
-                GLES20.glUniform4f(colorUniform, 1f, 0.95f, 0.2f, alpha)
-            }
+            GLES20.glUniform4f(colorUniform, e.r, e.g, e.b, alpha)
             ringBuffer.position(0)
             GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, ringBuffer)
             GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, ringVertexCount)
         }
 
+        GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
+        drawFirstPersonEvoWeapon(projMatrix, weapon, evoLevel, recoil, muzzleFlashTimer, isReloading, spinAngle)
+
         GLES20.glDisableVertexAttribArray(posAttr)
         GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    private fun drawAiDrone(u: CombatUnit, spinAngle: Float) {
+        val (cr, cg, cb) = when (u.archetype) {
+            EnemyArchetype.BOSS_DREADNOUGHT -> Triple(1.0f, 0.16f, 0.25f)
+            EnemyArchetype.PHANTOM_DODGER -> Triple(0.75f, 0.18f, 1.0f)
+            EnemyArchetype.STRIKER -> Triple(1.0f, 0.50f, 0.08f)
+            else -> Triple(0.05f, 0.85f, 1.0f)
+        }
+
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, u.pos.x, u.pos.y, u.pos.z)
+        Matrix.rotateM(modelMatrix, 0, spinAngle + u.id * 45f, 0f, 1f, 0f)
+        Matrix.scaleM(modelMatrix, 0, u.radius, u.radius * 0.85f, u.radius)
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
+
+        if (u.hitFlash > 0.1f) {
+            GLES20.glUniform4f(colorUniform, 1f, 1f, 1f, 0.98f)
+        } else {
+            GLES20.glUniform4f(colorUniform, cr * 0.28f, cg * 0.28f, cb * 0.35f, 0.92f)
+        }
+        octaBuffer.position(0)
+        GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, octaBuffer)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, octaVertexCount)
+
+        GLES20.glLineWidth(4.5f)
+        GLES20.glUniform4f(colorUniform, cr, cg, cb, 1f)
+        GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, octaVertexCount)
+
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, u.pos.x, u.pos.y, u.pos.z)
+        Matrix.rotateM(modelMatrix, 0, spinAngle * 0.8f + u.id * 30f, 0f, 1f, 0f)
+        Matrix.scaleM(modelMatrix, 0, u.radius * 2.1f, u.radius * 0.16f, u.radius * 0.35f)
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
+        GLES20.glUniform4f(colorUniform, cr, cg, cb, 0.80f)
+        cubeBuffer.position(0)
+        GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, cubeBuffer)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, cubeVertexCount)
+
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, u.pos.x, u.pos.y, u.pos.z)
+        Matrix.rotateM(modelMatrix, 0, -spinAngle * 1.5f, 0.3f, 1f, 0.2f)
+        Matrix.scaleM(modelMatrix, 0, u.radius, u.radius, u.radius)
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
+        GLES20.glLineWidth(5.5f)
+        val hpRatio = (u.hp.toFloat() / u.maxHp.coerceAtLeast(1)).coerceIn(0f, 1f)
+        GLES20.glUniform4f(colorUniform, 1f - hpRatio, hpRatio, 0.25f, 0.95f)
+        ringBuffer.position(0)
+        GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, ringBuffer)
+        GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, ringVertexCount)
+    }
+
+    private fun drawSquadAvatar(u: CombatUnit, spinAngle: Float) {
+        val (tr, tg, tb) = when {
+            u.isAlly -> Triple(0.10f, 0.65f, 1.0f)
+            u.team == TeamSide.BLUE -> Triple(0.10f, 0.65f, 1.0f)
+            u.team == TeamSide.RED -> Triple(1.0f, 0.18f, 0.28f)
+            else -> Triple(1.0f, 0.68f, 0.08f)
+        }
+
+        drawWorldCube(
+            u.pos.x, u.pos.y - 0.05f, u.pos.z,
+            0.34f, 0.48f, 0.22f,
+            if (u.hitFlash > 0.1f) 1f else tr * 0.35f,
+            if (u.hitFlash > 0.1f) 1f else tg * 0.35f,
+            if (u.hitFlash > 0.1f) 1f else tb * 0.40f,
+            0.90f
+        )
+        drawWorldCube(
+            u.pos.x, u.pos.y + 0.32f, u.pos.z,
+            0.22f, 0.22f, 0.22f,
+            tr, tg, tb, 0.95f
+        )
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, u.pos.x, u.pos.y, u.pos.z)
+        Matrix.rotateM(modelMatrix, 0, spinAngle, 0f, 1f, 0f)
+        Matrix.scaleM(modelMatrix, 0, 0.34f, 0.34f, 0.34f)
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
+        GLES20.glLineWidth(5f)
+        val hpRatio = (u.hp.toFloat() / u.maxHp.coerceAtLeast(1)).coerceIn(0f, 1f)
+        GLES20.glUniform4f(colorUniform, 1f - hpRatio, hpRatio, 0.3f, 0.95f)
+        ringBuffer.position(0)
+        GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, ringBuffer)
+        GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, ringVertexCount)
+    }
+
+    private fun drawWorldCube(
+        x: Float, y: Float, z: Float,
+        sx: Float, sy: Float, sz: Float,
+        r: Float, g: Float, b: Float, a: Float
+    ) {
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, x, y, z)
+        Matrix.scaleM(modelMatrix, 0, sx, sy, sz)
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
+        GLES20.glUniform4f(colorUniform, r, g, b, a)
+        cubeBuffer.position(0)
+        GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, cubeBuffer)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, cubeVertexCount)
+    }
+
+    private fun drawFirstPersonEvoWeapon(
+        projMatrix: FloatArray,
+        weapon: WeaponSpec,
+        evoLevel: Int,
+        recoil: Float,
+        muzzleFlashTimer: Float,
+        isReloading: Boolean,
+        spinAngle: Float
+    ) {
+        val bobX = sin(animTime * 2.2f) * 0.006f
+        val bobY = cos(animTime * 4.4f) * 0.005f
+        val reloadPitch = if (isReloading) -32f else 0f
+        val reloadDrop = if (isReloading) -0.08f else 0f
+
+        Matrix.setIdentityM(gunRootMatrix, 0)
+        Matrix.translateM(
+            gunRootMatrix, 0,
+            0.24f + bobX,
+            -0.21f + bobY + reloadDrop,
+            -0.54f + recoil * 0.09f
+        )
+        Matrix.rotateM(gunRootMatrix, 0, -7f, 0f, 1f, 0f)
+        Matrix.rotateM(gunRootMatrix, 0, recoil * 11f + reloadPitch, 1f, 0f, 0f)
+
+        val len = weapon.barrelLengthScale
+        val wid = weapon.barrelWidthScale
+        val pr = weapon.primaryR
+        val pg = weapon.primaryG
+        val pb = weapon.primaryB
+        val pulse = 0.72f + 0.28f * sin(animTime * (4f + evoLevel * 2.5f))
+
+        drawGunCube(projMatrix, 0f, 0f, 0.02f, 0.085f * wid, 0.095f, 0.32f, 0.08f, 0.11f, 0.16f, 0.96f)
+        drawGunCube(projMatrix, 0f, -0.075f, 0.11f, 0.055f, 0.11f, 0.08f, 0.06f, 0.08f, 0.12f, 0.96f)
+        drawGunCube(projMatrix, 0f, 0.042f, -0.18f * len, 0.046f * wid, 0.028f, 0.36f * len, 0.13f, 0.18f, 0.25f, 0.95f)
+        drawGunCube(projMatrix, 0f, -0.032f, -0.16f * len, 0.046f * wid, 0.026f, 0.32f * len, 0.11f, 0.15f, 0.22f, 0.95f)
+        drawGunCube(projMatrix, 0f, 0.005f, -0.17f * len, 0.024f * wid, 0.022f, 0.34f * len, pr * pulse, pg * pulse, pb * pulse, 0.96f)
+        drawGunCube(projMatrix, -0.052f * wid, 0.015f, -0.04f, 0.014f, 0.045f, 0.20f, pr, pg, pb, 0.88f)
+        drawGunCube(projMatrix, 0.052f * wid, 0.015f, -0.04f, 0.014f, 0.045f, 0.20f, pr, pg, pb, 0.88f)
+        drawGunCube(projMatrix, 0f, 0.078f, 0.01f, 0.048f, 0.036f, 0.07f, 0.07f, 0.10f, 0.15f, 0.78f)
+        drawGunCube(projMatrix, 0f, 0.078f, 0.01f, 0.030f, 0.018f, 0.012f, pr, pg, pb, 0.55f)
+
+        Matrix.setIdentityM(partMatrix, 0)
+        Matrix.translateM(partMatrix, 0, 0f, 0.012f, -0.04f)
+        Matrix.rotateM(partMatrix, 0, spinAngle * (1.2f + evoLevel * 0.6f), 0f, 0f, 1f)
+        Matrix.rotateM(partMatrix, 0, 45f, 1f, 1f, 0f)
+        Matrix.scaleM(partMatrix, 0, 0.034f, 0.034f, 0.034f)
+        Matrix.multiplyMM(modelMatrix, 0, gunRootMatrix, 0, partMatrix, 0)
+        Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
+        GLES20.glUniform4f(colorUniform, pr, pg, pb, 0.95f)
+        octaBuffer.position(0)
+        GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, octaBuffer)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, octaVertexCount)
+
+        for (i in 0 until evoLevel) {
+            Matrix.setIdentityM(partMatrix, 0)
+            Matrix.translateM(partMatrix, 0, 0f, 0.008f, -0.10f - i * 0.10f * len)
+            Matrix.rotateM(partMatrix, 0, 90f, 1f, 0f, 0f)
+            Matrix.rotateM(partMatrix, 0, spinAngle * (if (i % 2 == 0) 2f else -2.5f), 0f, 1f, 0f)
+            val rScale = 0.045f + i * 0.008f
+            Matrix.scaleM(partMatrix, 0, rScale, rScale, rScale)
+            Matrix.multiplyMM(modelMatrix, 0, gunRootMatrix, 0, partMatrix, 0)
+            Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, modelMatrix, 0)
+            GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
+            GLES20.glLineWidth(3.5f + evoLevel)
+            GLES20.glUniform4f(colorUniform, pr, pg, pb, 0.90f)
+            ringBuffer.position(0)
+            GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, ringBuffer)
+            GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, ringVertexCount)
+        }
+
+        if (muzzleFlashTimer > 0f) {
+            Matrix.setIdentityM(partMatrix, 0)
+            Matrix.translateM(partMatrix, 0, 0f, 0.01f, -0.37f * len)
+            Matrix.rotateM(partMatrix, 0, spinAngle * 7f, 0f, 0f, 1f)
+            val fScale = 0.085f * wid
+            Matrix.scaleM(partMatrix, 0, fScale, fScale, fScale * 1.4f)
+            Matrix.multiplyMM(modelMatrix, 0, gunRootMatrix, 0, partMatrix, 0)
+            Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, modelMatrix, 0)
+            GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
+            GLES20.glUniform4f(colorUniform, 1f, 0.98f, 0.85f, 0.92f)
+            octaBuffer.position(0)
+            GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, octaBuffer)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, octaVertexCount)
+        }
+    }
+
+    private fun drawGunCube(
+        projMatrix: FloatArray,
+        tx: Float, ty: Float, tz: Float,
+        sx: Float, sy: Float, sz: Float,
+        r: Float, g: Float, b: Float, a: Float
+    ) {
+        Matrix.setIdentityM(partMatrix, 0)
+        Matrix.translateM(partMatrix, 0, tx, ty, tz)
+        Matrix.scaleM(partMatrix, 0, sx, sy, sz)
+        Matrix.multiplyMM(modelMatrix, 0, gunRootMatrix, 0, partMatrix, 0)
+        Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
+        GLES20.glUniform4f(colorUniform, r, g, b, a)
+        cubeBuffer.position(0)
+        GLES20.glVertexAttribPointer(posAttr, 3, GLES20.GL_FLOAT, false, 0, cubeBuffer)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, cubeVertexCount)
     }
 
     private fun compileShader(type: Int, src: String): Int {

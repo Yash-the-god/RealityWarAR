@@ -15,6 +15,7 @@ class BackgroundRenderer {
     private var program = 0
     private var posAttr = 0
     private var texAttr = 0
+    private var texCoordsInitialized = false
 
     private val quadCoords: FloatBuffer = ByteBuffer.allocateDirect(8 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
@@ -26,6 +27,7 @@ class BackgroundRenderer {
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
 
     fun createOnGlThread() {
+        texCoordsInitialized = false
         val textures = IntArray(1)
         GLES20.glGenTextures(1, textures, 0)
         cameraTextureId = textures[0]
@@ -67,8 +69,12 @@ class BackgroundRenderer {
         texAttr = GLES20.glGetAttribLocation(program, "a_TexCoord")
     }
 
+    fun invalidateGeometry() {
+        texCoordsInitialized = false
+    }
+
     fun draw(frame: Frame) {
-        if (frame.hasDisplayGeometryChanged() || quadTexCoords.get(0) == 0f) {
+        if (frame.hasDisplayGeometryChanged() || !texCoordsInitialized) {
             quadCoords.position(0)
             quadTexCoords.position(0)
             frame.transformCoordinates2d(
@@ -77,6 +83,7 @@ class BackgroundRenderer {
                 Coordinates2d.TEXTURE_NORMALIZED,
                 quadTexCoords
             )
+            texCoordsInitialized = true
         }
 
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
