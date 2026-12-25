@@ -95,7 +95,7 @@ class CombatVfxOverlayView(context: Context) : View(context) {
     }
     private val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.MONOSPACE
-        setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         textSize = 24f
         textAlign = Paint.Align.CENTER
         setShadowLayer(4f, 0f, 0f, Color.BLACK)

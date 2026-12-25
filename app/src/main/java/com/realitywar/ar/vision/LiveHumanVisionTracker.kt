@@ -258,7 +258,7 @@ class LiveHumanVisionTracker(context: Context) {
                 val rHip = lmList[24]
 
                 // Reject low-confidence ghost detections
-                val shoulderVis = max(lShoulder.visibility().orElse(0.5f), rShoulder.visibility().orElse(0.5f))
+                val vL: Float = lShoulder.visibility().orElse(0.5f); val vR: Float = rShoulder.visibility().orElse(0.5f); val shoulderVis = if (vL > vR) vL else vR
                 if (shoulderVis < 0.35f) continue
 
                 val (lsX, lsY) = toScreen(lShoulder.x(), lShoulder.y())
@@ -289,7 +289,7 @@ class LiveHumanVisionTracker(context: Context) {
                 var minY = min(cTop, headY - headRadius * 1.15f)
                 var maxY = max(cBottom, headY + headRadius)
                 for (j in intArrayOf(13, 14, 15, 16, 25, 26, 27, 28)) {
-                    if (j < lmList.size && lmList[j].visibility().orElse(0f) > 0.40f) {
+                    val jVis: Float = if (j < lmList.size) lmList[j].visibility().orElse(0f) else 0f; if (jVis > 0.40f) {
                         val (jx, jy) = toScreen(lmList[j].x(), lmList[j].y())
                         if (jx < minX) minX = jx
                         if (jx > maxX) maxX = jx

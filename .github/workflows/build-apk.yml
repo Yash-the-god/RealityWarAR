@@ -53,7 +53,7 @@ jobs:
           KEYSTORE_PASSWORD: RealityWarAR2026
           KEY_ALIAS: realitywar
           KEY_PASSWORD: RealityWarAR2026
-        run: gradle assembleRelease --no-daemon --stacktrace
+        run: gradle assembleRelease --no-daemon
 
       - name: Publish Direct APK to GitHub Releases (No ZIP, In-Place Update)
         env:

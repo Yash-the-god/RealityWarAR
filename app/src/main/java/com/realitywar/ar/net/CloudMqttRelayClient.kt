@@ -6,7 +6,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
-import okio.ByteString.Companion.toByteString
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
@@ -90,7 +89,7 @@ class CloudMqttRelayClient(
         if (!connectedFlag.get()) return false
         val ws = webSocket ?: return false
         val packet = buildPublishPacket(topic, payload)
-        return ws.send(packet.toByteString())
+        return ws.send(ByteString.of(packet, 0, packet.size))
     }
 
     fun disconnect() {
@@ -99,7 +98,7 @@ class CloudMqttRelayClient(
         pingFuture?.cancel(true)
         reconnectFuture?.cancel(true)
         try {
-            webSocket?.send(byteArrayOf(0xE0.toByte(), 0x00).toByteString())
+            webSocket?.send(ByteString.of(0xE0.toByte(), 0x00))
             webSocket?.close(1000, "bye")
         } catch (_: Exception) {}
         webSocket = null
@@ -128,7 +127,7 @@ class CloudMqttRelayClient(
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 val connectPkt = buildConnectPacket(clientId, keepAliveSec = 25)
-                ws.send(connectPkt.toByteString())
+                ws.send(ByteString.of(connectPkt, 0, connectPkt.size))
             }
 
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
@@ -167,7 +166,7 @@ class CloudMqttRelayClient(
         pingFuture = scheduler.scheduleAtFixedRate({
             if (connectedFlag.get()) {
                 try {
-                    webSocket?.send(byteArrayOf(0xC0.toByte(), 0x00).toByteString())
+                    webSocket?.send(ByteString.of(0xC0.toByte(), 0x00))
                 } catch (_: Exception) {}
             }
         }, 12, 12, TimeUnit.SECONDS)
@@ -188,7 +187,7 @@ class CloudMqttRelayClient(
         out.write(0x82)
         writeRemainingLength(out, body.size())
         out.write(body.toByteArray())
-        ws.send(out.toByteArray().toByteString())
+        ws.send(out.toByteArray().let { ByteString.of(it, 0, it.size) })
     }
 
     private fun buildConnectPacket(cid: String, keepAliveSec: Int): ByteArray {
